@@ -25,31 +25,31 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.source-sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - &verify-revision
-        name: Verify audited revision
+      - &prepare-source
+        name: Prepare verified source snapshot
         env:
           AUDITED_SHA: ${{ inputs.source-sha }}
-        run: |
-          [[ "$AUDITED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$AUDITED_SHA"
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/prepare-audit-source.sh
 
       - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
         with:
           tool: cargo-audit@0.23.0
 
       - name: Validate locked dependency graph
-        run: cargo metadata --locked --format-version 1 > /dev/null
+        run: cargo metadata --locked --format-version 1 --manifest-path "$RUNNER_TEMP/audited-source/Cargo.toml" > /dev/null
 
       - name: Audit committed Cargo.lock files
         # Unmaintained, unsound and yanked findings must fail the audit.
         run: |
           set -euo pipefail
+          source="$RUNNER_TEMP/audited-source"
           locks="$(mktemp)"
           trap 'rm -f "$locks"' EXIT
-          git ls-files -z -- 'Cargo.lock' '*/Cargo.lock' > "$locks"
+          git -C "$source" ls-files -z -- 'Cargo.lock' '*/Cargo.lock' > "$locks"
           if [[ ! -s "$locks" ]]; then
             echo '::error::No tracked Cargo.lock files to audit'
             exit 1
@@ -57,13 +57,13 @@ jobs:
 
           status=0
           while IFS= read -r -d '' lock; do
-            if [[ ! -f "$lock" ]]; then
+            if [[ ! -f "$source/$lock" || -L "$source/$lock" ]]; then
               printf '::error::%q is committed but not checked out\n' "$lock"
               status=1
               continue
             fi
             printf '::group::Auditing %q\n' "$lock"
-            cargo audit --file "./$lock" --deny warnings || status=1
+            cargo audit --file "$source/$lock" --deny warnings || status=1
             echo '::endgroup::'
           done < "$locks"
           exit "$status"
@@ -74,14 +74,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
-      - *verify-revision
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.13.1'
+          package-manager-cache: false
       - name: Use current npm
         run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
+      - *prepare-source
       - name: Audit committed npm lockfiles
         shell: bash
+        working-directory: ${{ runner.temp }}/audited-source
         run: |
           set -euo pipefail
           locks="$(mktemp)"
@@ -112,14 +114,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
-      - *verify-revision
       - uses: ./.github/actions/setup-python # zizmor: ignore[self-repository]
-      - name: Audit the committed Python requirements
+      - name: Install the audit tool using the workflow checkout
         run: |
-          git ls-files --error-unmatch requirements-dev.txt
           python3 -m venv "$RUNNER_TEMP/audit-venv"
           "$RUNNER_TEMP/audit-venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
-          "$RUNNER_TEMP/audit-venv/bin/pip-audit" --strict --disable-pip --require-hashes -r requirements-dev.txt
+      - *prepare-source
+      - name: Audit the committed Python requirements
+        run: |
+          source="$RUNNER_TEMP/audited-source"
+          git -C "$source" ls-files --error-unmatch requirements-dev.txt
+          test -f "$source/requirements-dev.txt"
+          test ! -L "$source/requirements-dev.txt"
+          "$RUNNER_TEMP/audit-venv/bin/pip-audit" --strict --disable-pip --require-hashes -r "$source/requirements-dev.txt"
 
   audit-status:
     name: Dependency audit status

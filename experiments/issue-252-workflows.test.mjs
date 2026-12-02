@@ -43,7 +43,9 @@ test('Pages jobs require opt-in and provide actionable setup messages', () => {
 });
 
 test('the Cargo audit checks every tracked lock with deny warnings and reports missing files', (t) => {
-  const directory = fixture(t);
+  const runnerTemp = fixture(t);
+  const directory = join(runnerTemp, 'audited-source');
+  mkdirSync(directory);
   const git = (...args) => execFileSync('git', args, { cwd: directory, stdio: 'pipe' });
   const locks = ['Cargo.lock', 'examples/nested crate/Cargo.lock', 'experiments/a\nline/Cargo.lock'];
   const untracked = 'untracked/Cargo.lock';
@@ -51,7 +53,7 @@ test('the Cargo audit checks every tracked lock with deny warnings and reports m
   mkdirSync(bin);
   writeFileSync(join(bin, 'cargo'), `#!/bin/bash
 [[ $# -eq 5 && $1 == audit && $2 == --file && $4 == --deny && $5 == warnings ]] || exit 2
-path=${'$'}{3#./}
+path=${'$'}{3#"$RUNNER_TEMP/audited-source/"}
 printf '%s\\0' "$path" >> "$AUDITS"
 [[ "$path" != "$FAIL_LOCK" ]]
 `, { mode: 0o755 });
@@ -69,7 +71,7 @@ printf '%s\\0' "$path" >> "$AUDITS"
   function audit(failLock = '') {
     writeFileSync(callLog, '');
     const result = bash(step.run, directory, {
-      PATH: `${bin}:${process.env.PATH}`, AUDITS: callLog, FAIL_LOCK: failLock,
+      PATH: `${bin}:${process.env.PATH}`, AUDITS: callLog, FAIL_LOCK: failLock, RUNNER_TEMP: runnerTemp,
     });
     return { ...result, calls: readFileSync(callLog, 'utf8').split('\0').slice(0, -1) };
   }
@@ -85,6 +87,39 @@ printf '%s\\0' "$path" >> "$AUDITS"
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /::error::.*committed but not checked out/);
   assert.deepEqual(missing.calls, [locks[0], locks[2]]);
+});
+
+test('audits keep the workflow checkout and materialize the exact candidate separately', (t) => {
+  const directory = fixture(t);
+  const origin = join(directory, 'origin');
+  const checkout = join(directory, 'checkout');
+  const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main', origin);
+  const commit = (text) => {
+    writeFileSync(join(origin, 'Cargo.lock'), text);
+    git('-C', origin, 'add', 'Cargo.lock');
+    git('-C', origin, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '-qm', text);
+    return git('-C', origin, 'rev-parse', 'HEAD');
+  };
+  const workflowSha = commit('workflow revision');
+  git('clone', '-q', '--depth=1', `file://${origin}`, checkout);
+  const auditSha = commit('audited revision');
+  const prepare = new URL('../scripts/prepare-audit-source.sh', import.meta.url).pathname;
+  for (const [sha, expected] of [[workflowSha, 'workflow revision'], [auditSha, 'audited revision']]) {
+    const runnerTemp = mkdtempSync(join(directory, 'runner-'));
+    const result = spawnSync('/bin/bash', [prepare], {
+      cwd: checkout, env: { ...process.env, RUNNER_TEMP: runnerTemp, AUDITED_SHA: sha, GH_TOKEN: 'fixture' },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), workflowSha);
+    assert.equal(readFileSync(join(runnerTemp, 'audited-source', 'Cargo.lock'), 'utf8'), expected);
+  }
+  const audits = jobs('dependency-audit');
+  for (const audit of ['cargo-audit', 'npm-audit', 'pip-audit']) {
+    assert.equal(audits[audit].steps[0].with.ref, '${{ github.sha }}');
+  }
 });
 
 const desktopSteps = jobs('desktop-release').build.steps;

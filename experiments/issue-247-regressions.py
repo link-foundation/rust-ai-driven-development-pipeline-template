@@ -59,7 +59,7 @@ class DependencyRegressions(unittest.TestCase):
 
     def test_audit_validates_the_locked_graph_before_presenting_advisories(self):
         workflow = (ROOT / '.github/workflows/dependency-audit.yml').read_text()
-        strict_audit = 'cargo audit --file "./$lock" --deny warnings'
+        strict_audit = 'cargo audit --file "$source/$lock" --deny warnings'
         self.assertIn(strict_audit, workflow)
         self.assertLess(workflow.index('cargo metadata --locked'), workflow.index(strict_audit))
 

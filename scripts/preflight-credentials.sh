@@ -93,7 +93,7 @@ check_crates_io() {
   local crate_name result probe_status
   printf 'crates.io:\n'
   local trusted_publishing="${CRATES_IO_TRUSTED_PUBLISHING:-false}"
-  if [ "${trusted_publishing,,}" = true ] &&
+  if [[ "$trusted_publishing" =~ ^[Tt][Rr][Uu][Ee]$ ]] &&
      [ "${CRATES_PREFLIGHT_PHASE:-publish}" = availability ] &&
      [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
     ok 'OIDC is available; the publishing job will exchange it and prove the selected credential before building'

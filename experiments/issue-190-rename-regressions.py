@@ -34,9 +34,8 @@ class RenameRegressions(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="issue-190-")
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
-        self.env = dict(os.environ)
-        for key in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "RUST_ROOT"):
-            self.env.pop(key, None)
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
+        self.env.pop("RUST_ROOT", None)
         self.env.update(GITHUB_BASE_REF="main", GITHUB_EVENT_NAME="pull_request")
         self.env["RUST_LOG"] = "error"
         self.git("init", "-q", "-b", "main")

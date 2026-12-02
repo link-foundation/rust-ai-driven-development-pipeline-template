@@ -346,6 +346,9 @@ mod tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!("check-crate-size-workspace-{nanos}"));
+        fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        let root = root.canonicalize().unwrap();
         let member = root.join("member");
         fs::create_dir_all(member.join("src")).unwrap();
         fs::write(

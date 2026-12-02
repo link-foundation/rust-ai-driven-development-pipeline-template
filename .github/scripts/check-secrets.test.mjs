@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, copyFileSync, truncateSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, copyFileSync, truncateSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -10,6 +10,14 @@ import { MAX_ARCHIVE_BYTES } from './check-secrets.mjs';
 const cli = new URL('./check-secrets.mjs', import.meta.url).pathname;
 // Construct a nonfunctional test credential at runtime so the test source is clean.
 const secret = 'aws_secret_access_key = ' + 'A'.repeat(40);
+
+test('the lock records Weald as a registry package and links debug to the local adapter', () => {
+  const lock = JSON.parse(readFileSync(new URL('../secretlint/package-lock.json', import.meta.url), 'utf8'));
+  assert.deepEqual(lock.packages['node_modules/debug'], { resolved: 'debug-adapter', link: true });
+  assert.match(lock.packages['node_modules/weald'].resolved, /^https:\/\/registry\.npmjs\.org\/weald\/-\/weald-/);
+  assert.equal(lock.packages['node_modules/require-from-string'], undefined);
+});
+
 function fixture(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'tracked-secrets-'));
   const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });

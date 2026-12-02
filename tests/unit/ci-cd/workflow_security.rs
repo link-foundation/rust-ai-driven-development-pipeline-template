@@ -236,8 +236,9 @@ fn security_workflow_audits_the_committed_cargo_lock() {
     let workflow = security_workflow();
     let header = workflow.split("\njobs:\n").next().unwrap();
     let caller = job_block(&workflow, "dependency-audit");
-    let audits = include_str!("../../../.github/workflows/dependency-audit.yml");
-    let audit = job_block(audits, "cargo-audit");
+    let audits =
+        include_str!("../../../.github/workflows/dependency-audit.yml").replace("\r\n", "\n");
+    let audit = job_block(&audits, "cargo-audit");
     assert!(caller.contains("uses: ./.github/workflows/dependency-audit.yml"));
 
     assert!(header.contains("push:\n    branches: [main]"));
@@ -248,7 +249,7 @@ fn security_workflow_audits_the_committed_cargo_lock() {
     assert!(audit.contains("uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"));
     assert!(audit.contains("tool: cargo-audit@0.23.0"));
     assert!(
-        audit.contains("cargo audit --file \"./$lock\" --deny warnings"),
+        audit.contains("cargo audit --file \"$source/$lock\" --deny warnings"),
         "`unmaintained`, `unsound` and `yanked` findings are warnings that do \
          not move cargo-audit's exit status; without --deny warnings a yanked \
          release ships with a green audit (issue #164)"
