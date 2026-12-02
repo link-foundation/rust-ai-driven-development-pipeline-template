@@ -155,9 +155,70 @@ fn missing_installs(job: &Job) -> Vec<String> {
     problems
 }
 
+fn pinned_tool_versions(job: &Job) -> impl Iterator<Item = (usize, &str, &str, &str)> {
+    let mut revision = None;
+    job.lines.iter().flat_map(move |(number, line)| {
+        let line = line.split('#').next().unwrap_or("").trim_end();
+        if line.starts_with("      - ") {
+            revision = None;
+        }
+        let line = line
+            .trim_start()
+            .strip_prefix("- ")
+            .unwrap_or(line.trim_start());
+        if let Some(pin) = line.strip_prefix("uses: taiki-e/install-action@") {
+            revision = Some(pin);
+        }
+        revision
+            .zip(line.strip_prefix("tool:"))
+            .into_iter()
+            .flat_map(move |(pin, tools)| {
+                tools
+                    .trim()
+                    .trim_matches(['\'', '"'])
+                    .split(',')
+                    .filter_map(move |item| {
+                        let (name, version) = item.trim().split_once('@')?;
+                        Some((*number, pin, name, version))
+                    })
+            })
+    })
+}
+
+fn verify_tool_version(revision: &str, name: &str, version: &str) -> Result<(), String> {
+    if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("install-action must be pinned to a full commit SHA".to_string());
+    }
+    let endpoint =
+        format!("repos/taiki-e/install-action/contents/manifests/{name}.json?ref={revision}");
+    let manifest = std::process::Command::new("python3")
+        .args([
+            "scripts/github_cli_retry.py",
+            "api",
+            &endpoint,
+            "--jq",
+            ".content | @base64d | fromjson | keys[]",
+        ])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !manifest.status.success() {
+        return Err(String::from_utf8_lossy(&manifest.stderr).trim().to_string());
+    }
+    if String::from_utf8_lossy(&manifest.stdout)
+        .lines()
+        .any(|key| key == version)
+    {
+        Ok(())
+    } else {
+        Err("version missing from the pinned install-action manifest".to_string())
+    }
+}
+
 fn main() {
     let verbose = std::env::args().any(|argument| argument == "--verbose")
         || std::env::var_os("CHECK_WORKFLOW_TOOLS_VERBOSE").is_some();
+    let verify_versions =
+        std::env::args().any(|argument| argument == "--verify-install-action-versions");
     let directory = Path::new(".github/workflows");
     let mut paths: Vec<_> = fs::read_dir(directory)
         .expect("failed to read .github/workflows")
@@ -186,6 +247,16 @@ fn main() {
                     job.lines.len(),
                     problems.len()
                 );
+            }
+            if verify_versions {
+                for (line, revision, name, version) in pinned_tool_versions(&job) {
+                    if let Err(error) = verify_tool_version(revision, name, version) {
+                        failures.push(format!(
+                            "{}:{line}: {name}@{version}: {error}",
+                            path.display()
+                        ));
+                    }
+                }
             }
             failures.extend(
                 problems
@@ -233,6 +304,16 @@ jobs:
       # rust-script scripts/only-mentioned.rs
       - run: rust-script scripts/upload-release-assets.rs
 ";
+
+    #[test]
+    fn version_checks_belong_to_the_install_action_step() {
+        let workflow = "jobs:\n  audit:\n    steps:\n      - name: Install\n        uses: taiki-e/install-action@0123 # pin\n        with:\n          tool: 'cargo-audit@0.23.0, cargo-llvm-cov'\n      - uses: other/action@abcd\n        with:\n          tool: ignored@1.2.3\n";
+        let jobs = jobs(workflow);
+        assert_eq!(
+            pinned_tool_versions(&jobs[0]).collect::<Vec<_>>(),
+            vec![(7, "0123", "cargo-audit", "0.23.0")]
+        );
+    }
 
     #[test]
     fn jobs_are_split_at_two_space_keys_under_jobs() {

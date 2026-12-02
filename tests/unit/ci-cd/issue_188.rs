@@ -92,15 +92,16 @@ fn security_scanners_and_secretlint_are_pinned() {
     assert!(workflow.contains("zizmor-action@v0.8.1"));
     assert!(workflow.contains("version: 1.32.0"));
     let release = read(".github/workflows/release.yml");
-    assert!(release.contains("secretlint@13.1.0"));
-    assert!(release.contains("@secretlint/secretlint-rule-preset-recommend@13.1.0"));
     assert!(release.contains("npm ci --prefix .github/secretlint --ignore-scripts"));
     assert!(release.contains("node --test .github/scripts/check-secrets.test.mjs"));
     assert!(release.contains("node .github/scripts/check-secrets.mjs"));
     let manifest = read(".github/secretlint/package.json");
-    assert!(manifest.contains("\"secretlint\": \"13.1.0\""));
-    assert!(manifest.contains("\"@secretlint/secretlint-rule-preset-recommend\": \"13.1.0\""));
-    assert!(read(".github/secretlint/package-lock.json").contains("\"lockfileVersion\": 3"));
+    assert!(manifest.contains("\"@secretlint/core\": \"14.1.0\""));
+    assert!(manifest.contains("\"@secretlint/source-creator\": \"14.1.0\""));
+    let lock = read(".github/secretlint/package-lock.json");
+    assert!(lock.contains("\"lockfileVersion\": 3"));
+    assert!(!lock.contains("registry.npmjs.org/debug/-/"));
+    assert!(!lock.contains("node_modules/require-from-string"));
 }
 
 #[test]

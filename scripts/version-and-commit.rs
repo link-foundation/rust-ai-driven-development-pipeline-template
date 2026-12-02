@@ -12,6 +12,10 @@
 //! Usage: rust-script scripts/version-and-commit.rs --bump-type <major|minor|patch> [--description <desc>] [--rust-root <path>] [--tag-prefix <prefix>] [--release-label <label>]
 //!
 //! ```cargo
+//! [features]
+//! default = ["standalone-script"]
+//! standalone-script = []
+//!
 //! [dependencies]
 //! regex = "1.13.1"
 //! chrono = "0.4.45"
@@ -23,7 +27,7 @@
 // Test harnesses replace main; the real build still denies unused helpers.
 #![cfg_attr(test, allow(dead_code))]
 
-#[cfg(not(test))]
+#[cfg(any(not(test), feature = "standalone-script"))]
 use chrono::Utc;
 use regex::Regex;
 use std::env;
@@ -272,7 +276,7 @@ fn check_tag_exists(tag_prefix: &str, version: &str) -> bool {
     exec_check("git", &["rev-parse", &format!("{}{}", tag_prefix, version)])
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), feature = "standalone-script"))]
 #[path = "registry.rs"]
 mod registry;
 
@@ -299,7 +303,7 @@ fn remove_changelog_fragments(files: &[PathBuf]) {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), feature = "standalone-script"))]
 fn collect_changelog(changelog_dir: &str, changelog_file: &str, version: &str) {
     let date_str = Utc::now().format("%Y-%m-%d").to_string();
     collect_changelog_with_date(changelog_dir, changelog_file, version, &date_str);

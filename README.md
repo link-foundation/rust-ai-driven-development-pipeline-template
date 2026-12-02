@@ -224,15 +224,18 @@ GitHub release notes include a crates.io badge that links to the exact published
 
 ### Publishing credentials and generated release PRs
 
-Crates.io publishing tries trusted publishing (OIDC) first in both automatic and
-manual release jobs. Configure the crate's trusted publisher with the repository,
-top-level `release.yml` workflow and any environment used by your publishing job.
-The jobs request `id-token: write` and exchange identity with the pinned
-`rust-lang/crates-io-auth-action`. If that exchange is unavailable, publishing
-falls back to `CARGO_REGISTRY_TOKEN`, then `CARGO_TOKEN`. Keep those optional
-secrets: they remain supported fallback credentials. The publisher proves the
-selected credential before building; the earlier preflight checks OIDC
-availability or the configured token, without publishing.
+Crates.io publishing uses the configured `CARGO_REGISTRY_TOKEN` or `CARGO_TOKEN`
+by default. To opt in to Trusted Publishing, register the repository, top-level
+`release.yml` workflow and any environment used by the publishing job in
+crates.io, then set the GitHub Actions repository variable
+`CRATES_IO_TRUSTED_PUBLISHING` to `true`. Both release jobs exchange OIDC identity
+with the pinned `rust-lang/crates-io-auth-action`. The publishing job verifies the
+selected credential before building.
+
+The pipeline runs pre-commit hooks against tracked files, including on docs-only
+changes. For repositories generated from this template, protect `main` with a
+branch protection rule or ruleset requiring pull requests and the CI/CD Pipeline
+status check.
 
 For a new crate, bootstrap its first publication and trust registration with
 `package-registry-manager setup --registry crates-io --execute` after reviewing

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Print the effective concurrency.cancel-in-progress value for each named job.
 # Values are true, false, none, missing, or unknown. Expressions outside the
-# supported github.ref comparisons remain unknown (fail closed).
+# supported event and ref comparisons remain unknown (fail closed).
 set -euo pipefail
 : "${WORKFLOW_FILE:?WORKFLOW_FILE is required}"
 # The single-quoted body is Python; GitHub expressions are parsed as data.
 # shellcheck disable=SC2016
 WORKFLOW_FILE="$WORKFLOW_FILE" JOB_NAMES="${JOB_NAMES:-}" python3 -c '
-import os, re, sys
+import json, os, re, sys
 path = os.environ["WORKFLOW_FILE"]
 names = [n for n in (sys.argv[1:] or os.environ["JOB_NAMES"].split("\n")) if n]
 try:
@@ -20,6 +20,16 @@ def normalise(raw):
     raw = re.sub(r"\s+#.*$", "", raw).strip()
     if "${{" in raw:
         # Only the exact comparisons used by this template are supported.
+        if raw == "${{ github.event_name == \x27pull_request\x27 && github.event.action == \x27synchronize\x27 }}":
+            event = os.environ.get("GITHUB_EVENT_NAME", "")
+            if not event: return "unknown"
+            if event != "pull_request": return "false"
+            try:
+                with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as handle:
+                    action = json.load(handle)["action"]
+                return str(action == "synchronize").lower() if isinstance(action, str) else "unknown"
+            except (OSError, ValueError, KeyError, TypeError):
+                return "unknown"
         match = re.fullmatch(r"\$\{\{\s*github\.ref\s*(==|!=)\s*\x27([^\x27]*)\x27\s*\}\}", raw)
         ref = os.environ.get("GITHUB_REF", "")
         if not match or not ref: return "unknown"

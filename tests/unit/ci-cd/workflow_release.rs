@@ -165,6 +165,8 @@ fn release_workflow_jobs_have_explicit_timeouts() {
     let workflow = release_workflow();
     let expected_timeouts = [
         ("javascript-first", 0),
+        ("dependency-audit", 0),
+        ("pre-commit", 10),
         ("detect-changes", 5),
         // Docs validation (issue #161): required documents and their sections.
         ("validate-docs", 5),
@@ -205,6 +207,10 @@ fn release_workflow_jobs_have_explicit_timeouts() {
 
     for (job_name, timeout_minutes) in expected_timeouts {
         let job = job_block(&workflow, job_name);
+        if job_name == "dependency-audit" {
+            assert!(job.contains("uses: ./.github/workflows/dependency-audit.yml"));
+            continue;
+        }
         if timeout_minutes == 0 {
             assert!(job.contains("uses: ./.github/workflows/javascript-first-gate.yml"));
             let gate = fs::read_to_string(format!(
@@ -351,7 +357,13 @@ fn change_gated_jobs_consult_detector_outputs_for_pull_requests_and_pushes() {
         let job = job_block(&workflow, job_name);
         // Step-level cache saves may require main pushes; only the job gate
         // controls whether detection can be bypassed.
-        let job = job.split("    steps:").next().unwrap();
+        let job = job
+            .split("    if:")
+            .nth(1)
+            .unwrap()
+            .split("    steps:")
+            .next()
+            .unwrap();
         assert!(
             !job.contains("github.event_name == 'push'"),
             "{job_name} must not bypass excluded-path detection on pushes"
@@ -505,7 +517,7 @@ fn release_workflow_publishes_optional_docker_hub_image_after_crate_is_visible()
 
     let docker_publish = job_block(&workflow, "docker-publish");
     assert!(docker_publish.contains(
-        "needs: [release-javascript-first, auto-release, manual-release, release-preflight]"
+        "needs: [release-javascript-first, auto-release, manual-release, release-preflight, dependency-audit]"
     ));
     assert!(docker_publish.contains("push-by-digest=true"));
 }

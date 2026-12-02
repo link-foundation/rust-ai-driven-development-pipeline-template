@@ -19,18 +19,26 @@
 //! Reference: <https://doc.rust-lang.org/cargo/reference/publishing.html#packaging-a-crate>
 //!
 //! ```cargo
+//! [features]
+//! default = ["standalone-script"]
+//! standalone-script = []
+//!
 //! [dependencies]
 //! regex = "1.13.1"
+//! serde_json = "1.0.154"
 //! ```
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 #[cfg(not(test))]
-use std::process::{Command, exit};
+use std::process::exit;
 
-#[cfg(not(test))]
+#[cfg(any(not(test), feature = "standalone-script"))]
 #[path = "rust-paths.rs"]
 mod rust_paths;
+#[cfg(all(test, not(feature = "standalone-script")))]
+use super::rust_paths;
 
 /// crates.io hard upload limit for a `.crate` archive (10 MiB).
 /// See <https://doc.rust-lang.org/cargo/reference/publishing.html#packaging-a-crate>
@@ -105,17 +113,39 @@ fn set_output(key: &str, value: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Locate the `.crate` archive produced by `cargo package` for the given
-/// package name and version inside `<rust_root>/target/package`.
-fn find_crate_archive(rust_root: &str, name: &str, version: &str) -> Option<PathBuf> {
-    let package_dir = if rust_root == "." {
-        PathBuf::from("target/package")
-    } else {
-        Path::new(rust_root).join("target/package")
-    };
+/// Resolve Cargo's effective target directory in the same context as packaging.
+fn cargo_target_directory(cargo: &mut Command) -> std::io::Result<PathBuf> {
+    let output = cargo
+        .args([
+            "metadata",
+            "--offline",
+            "--no-deps",
+            "--format-version",
+            "1",
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "cargo metadata failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    metadata["target_directory"]
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| {
+            std::io::Error::other("cargo metadata returned no absolute target_directory")
+        })
+}
 
-    let archive = package_dir.join(format!("{name}-{version}.crate"));
-    archive.exists().then_some(archive)
+fn find_crate_archive(target_directory: &Path, name: &str, version: &str) -> Option<PathBuf> {
+    let archive = target_directory
+        .join("package")
+        .join(format!("{name}-{version}.crate"));
+    archive.is_file().then_some(archive)
 }
 
 #[cfg(not(test))]
@@ -154,15 +184,14 @@ fn main() -> std::io::Result<()> {
     // Generate the archive. `--no-verify` skips the recompile (the lint/test/build
     // jobs already verify the package) while still writing the `.crate` archive,
     // which is all this size guard needs.
+    let target_directory = cargo_target_directory(Command::new("cargo").current_dir(&rust_root))?;
     let mut cmd = Command::new("cargo");
     cmd.arg("package")
         .arg("--allow-dirty")
         .arg("--no-verify")
         .arg("-p")
         .arg(&name);
-    if rust_paths::needs_cd(&rust_root) {
-        cmd.current_dir(&rust_root);
-    }
+    cmd.current_dir(&rust_root);
 
     let package_succeeded = match run_cargo_package_with_retries(
         || cmd.status().map(|status| status.success()),
@@ -184,9 +213,10 @@ fn main() -> std::io::Result<()> {
         exit(1);
     }
 
-    let Some(archive) = find_crate_archive(&rust_root, &name, &version) else {
+    let Some(archive) = find_crate_archive(&target_directory, &name, &version) else {
         eprintln!(
-            "::error::Could not find generated archive {name}-{version}.crate in target/package"
+            "::error::Could not find generated archive {name}-{version}.crate under {}",
+            target_directory.display()
         );
         exit(1);
     };
@@ -310,6 +340,82 @@ mod tests {
     }
 
     #[test]
+    fn resolves_workspace_member_target_directory() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("check-crate-size-workspace-{nanos}"));
+        let member = root.join("member");
+        fs::create_dir_all(member.join("src")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(member.join("src/lib.rs"), "").unwrap();
+        assert_eq!(
+            rust_paths::get_package_manifest_path(&member.join("Cargo.toml")).unwrap(),
+            member.join("Cargo.toml")
+        );
+        let stale = member.join("target/package");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("demo-0.1.0.crate"), "stale").unwrap();
+        let package_and_check = |target_override: Option<&Path>, expected: &Path| {
+            let cargo = || {
+                let mut cmd = Command::new("cargo");
+                cmd.current_dir(&member)
+                    .env_remove("CARGO_TARGET_DIR")
+                    .env_remove("CARGO_BUILD_TARGET_DIR");
+                if let Some(path) = target_override {
+                    cmd.env("CARGO_TARGET_DIR", path);
+                }
+                cmd
+            };
+            let target = cargo_target_directory(&mut cargo()).unwrap();
+            assert_eq!(target, expected);
+            let output = cargo()
+                .args([
+                    "package",
+                    "--offline",
+                    "--allow-dirty",
+                    "--no-verify",
+                    "-p",
+                    "demo",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let archive = find_crate_archive(&target, "demo", "0.1.0").unwrap();
+            assert_ne!(fs::read(archive).unwrap(), b"stale");
+        };
+        package_and_check(None, &root.join("target"));
+        let absolute = root.join("custom-target");
+        package_and_check(Some(&absolute), &absolute);
+        package_and_check(
+            Some(Path::new("relative-target")),
+            &member.join("relative-target"),
+        );
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\ntarget-dir = \"configured-target\"\n",
+        )
+        .unwrap();
+        package_and_check(None, &root.join("configured-target"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn find_crate_archive_returns_none_when_missing() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -317,7 +423,7 @@ mod tests {
             .as_nanos();
         let root = std::env::temp_dir().join(format!("check-crate-size-missing-{nanos}"));
         fs::create_dir_all(&root).unwrap();
-        let result = find_crate_archive(root.to_str().unwrap(), "demo", "0.1.0");
+        let result = find_crate_archive(&root, "demo", "0.1.0");
         assert_eq!(result, None);
     }
 
@@ -328,12 +434,12 @@ mod tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!("check-crate-size-found-{nanos}"));
-        let package_dir = root.join("target/package");
+        let package_dir = root.join("package");
         fs::create_dir_all(&package_dir).unwrap();
         let archive = package_dir.join("demo-0.1.0.crate");
         fs::write(&archive, b"fake archive").unwrap();
 
-        let result = find_crate_archive(root.to_str().unwrap(), "demo", "0.1.0");
+        let result = find_crate_archive(&root, "demo", "0.1.0");
         assert_eq!(result, Some(archive));
     }
 }

@@ -5,10 +5,11 @@
 //! and outputs the results for use in GitHub Actions workflow conditions.
 //!
 //! Key behavior:
-//! - For PRs: compares the synthetic merge commit against its base parent,
-//!   covering the whole PR even after a docs-only follow-up cancels earlier CI.
-//! - For pushes: compares HEAD against its first parent, including real merge
-//!   commits pushed to main
+//! - For PRs: compares the entire synthetic merge unless a successful run
+//!   already validated the previous head against the same base.
+//! - For pushes: compares against the last successful ancestor, or checks the
+//!   full tree when no validated revision is available.
+//! - Outside Actions: compares against the first parent
 //! - Excludes certain folders and file types from "code changes" detection
 //!
 //! Excluded from code changes (don't require changelog fragments):
@@ -40,14 +41,14 @@
 //! ```cargo
 //! [dependencies]
 //! regex = "1.13.1"
+//! serde_json = "1.0.154"
 //! ```
 
 use regex::Regex;
-use std::env;
-#[cfg(test)]
-use std::fs;
+use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
+use std::{env, fs};
 
 #[path = "rust-paths.rs"]
 mod rust_paths;
@@ -75,7 +76,6 @@ fn exec_in(command: &str, args: &[&str], current_dir: Option<&Path>) -> std::io:
         ));
     }
     String::from_utf8(output.stdout)
-        .map(|value| value.trim().to_string())
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
 }
 
@@ -100,48 +100,181 @@ fn commit_parents(repo_path: &Path, revision: &str) -> std::io::Result<Vec<Strin
         .collect())
 }
 
-fn get_changed_files() -> std::io::Result<Vec<String>> {
-    let event_name = env::var("GITHUB_EVENT_NAME").unwrap_or_default();
-    get_changed_files_in_repo(Path::new("."), &event_name)
+fn valid_sha(value: &str) -> bool {
+    value.len() == 40
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && value.bytes().any(|byte| byte != b'0')
 }
 
-fn get_changed_files_in_repo(repo_path: &Path, event_name: &str) -> std::io::Result<Vec<String>> {
-    exec_in(
+fn is_ancestor(repo: &Path, ancestor: &str, head: &str) -> bool {
+    valid_sha(ancestor)
+        && exec_in(
+            "git",
+            &["merge-base", "--is-ancestor", ancestor, head],
+            Some(repo),
+        )
+        .is_ok()
+}
+
+fn successful_runs(repo: &Path, event: &str, filter: &str) -> Option<Vec<Value>> {
+    let repository = env::var("GITHUB_REPOSITORY").ok()?;
+    let reference = env::var("GITHUB_WORKFLOW_REF").ok()?;
+    let path = reference
+        .strip_prefix(&repository)?
+        .strip_prefix("/.github/workflows/")?;
+    let (workflow, _) = path.split_once('@')?;
+    if !workflow.ends_with(".yml") && !workflow.ends_with(".yaml") {
+        return None;
+    }
+    let endpoint = format!("repos/{repository}/actions/workflows/{workflow}/runs");
+    let script = Path::new(file!()).parent()?.join("github_cli_retry.py");
+    let response = exec_in(
+        "python3",
+        &[
+            script.to_str()?,
+            "api",
+            "--method",
+            "GET",
+            &endpoint,
+            "-f",
+            &format!("event={event}"),
+            "-f",
+            "status=success",
+            "-f",
+            "per_page=100",
+            "-f",
+            filter,
+        ],
+        Some(repo),
+    );
+    let payload: Value = match response {
+        Ok(body) => serde_json::from_str(&body).ok()?,
+        Err(error) => {
+            eprintln!("Could not verify prior CI results: {error}");
+            return None;
+        }
+    };
+    Some(
+        payload["workflow_runs"]
+            .as_array()?
+            .iter()
+            .filter(|run| run["event"] == event && run["conclusion"] == "success")
+            .cloned()
+            .collect(),
+    )
+}
+
+fn green_pr_base(
+    repo: &Path,
+    event: &Value,
+    parents: &[String],
+    runs: impl FnOnce(&str, &str) -> Option<Vec<Value>>,
+) -> Option<String> {
+    let [base, head] = parents else { return None };
+    let before = event["before"].as_str()?;
+    let number = event["number"].as_u64()?;
+    if event["action"] != "synchronize"
+        || event["after"] != head.as_str()
+        || event["pull_request"]["base"]["sha"] != base.as_str()
+        || before == head
+        || !is_ancestor(repo, before, head)
+    {
+        return None;
+    }
+    runs("pull_request", &format!("head_sha={before}"))?
+        .iter()
+        .any(|run| {
+            run["head_sha"] == before
+                && run["pull_requests"].as_array().is_some_and(|prs| {
+                    prs.iter().any(|pr| {
+                        pr["number"] == number
+                            && pr["base"]["sha"] == base.as_str()
+                            && pr["head"]["sha"] == before
+                    })
+                })
+        })
+        .then(|| before.to_string())
+}
+
+fn green_push_base(
+    repo: &Path,
+    event: &Value,
+    head: &str,
+    runs: impl Fn(&str, &str) -> Option<Vec<Value>>,
+) -> Option<String> {
+    let branch = event["ref"].as_str()?.strip_prefix("refs/heads/")?;
+    if event["after"] != head {
+        return None;
+    }
+    if let Some(before) = event["before"].as_str() {
+        if before != head
+            && is_ancestor(repo, before, head)
+            && runs("push", &format!("head_sha={before}")).is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|run| run["head_sha"] == before && run["head_branch"] == branch)
+            })
+        {
+            return Some(before.to_string());
+        }
+    }
+    runs("push", &format!("branch={branch}"))?
+        .iter()
+        .filter(|run| run["head_branch"] == branch)
+        .filter_map(|run| run["head_sha"].as_str())
+        .find(|sha| *sha != head && is_ancestor(repo, sha, head))
+        .map(String::from)
+}
+
+fn get_changed_files_in_repo(
+    repo: &Path,
+    event_name: &str,
+    event: Option<&Value>,
+) -> std::io::Result<(Vec<String>, Option<String>)> {
+    let head = exec_in(
         "git",
         &["rev-parse", "--verify", "HEAD^{commit}"],
-        Some(repo_path),
+        Some(repo),
     )?;
-    let parents = commit_parents(repo_path, "HEAD")?;
-    // Disable rename detection so moving code into an excluded folder still
-    // reports the deleted source. Never discard earlier unvalidated PR changes.
-    let output = if event_name == "pull_request" && parents.len() > 1 {
-        println!("Comparing HEAD^1 to HEAD (whole pull request against its base)");
+    let parents = commit_parents(repo, "HEAD")?;
+    let (base, end) = match (event_name, event) {
+        ("pull_request", Some(payload)) => {
+            match green_pr_base(repo, payload, &parents, |kind, filter| {
+                successful_runs(repo, kind, filter)
+            }) {
+                Some(base) => (Some(base), parents[1].as_str()),
+                None if parents.len() == 2 => (parents.first().cloned(), head.trim()),
+                None => (None, head.trim()),
+            }
+        }
+        ("push", Some(payload)) => (
+            green_push_base(repo, payload, head.trim(), |kind, filter| {
+                successful_runs(repo, kind, filter)
+            }),
+            head.trim(),
+        ),
+        _ => (parents.first().cloned(), head.trim()),
+    };
+    // Report deletions even when code moved to an excluded folder.
+    let output = if let Some(base) = &base {
+        println!("Comparing {base} to {end}");
         exec_in(
             "git",
-            &["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"],
-            Some(repo_path),
-        )?
-    } else if parents.is_empty() {
-        println!("Initial commit, listing all files in HEAD");
-        exec_in(
-            "git",
-            &["ls-tree", "--name-only", "-r", "HEAD"],
-            Some(repo_path),
+            &["diff", "--name-only", "--no-renames", "-z", base, end],
+            Some(repo),
         )?
     } else {
-        println!("Comparing HEAD^1 to HEAD");
+        println!("No validated comparison base; checking the full tree");
         exec_in(
             "git",
-            &["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"],
-            Some(repo_path),
+            &["ls-tree", "--name-only", "-r", "-z", end],
+            Some(repo),
         )?
     };
-    // Ok("") is a real empty diff; it must never select a fallback.
-    Ok(output
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(String::from)
-        .collect())
+    Ok((
+        output.split_terminator('\0').map(String::from).collect(),
+        base,
+    ))
 }
 
 /// Package path prefix relative to the repository root.
@@ -194,7 +327,7 @@ fn package_relative_path<'a>(prefix: &str, file_path: &'a str) -> Option<&'a str
 
 fn is_excluded_from_code_changes(prefix: &str, file_path: &str) -> bool {
     // Exclude markdown files in any folder
-    if file_path.ends_with(".md") {
+    if file_path.ends_with(".md") || file_path.rsplit('/').next() == Some(".gitkeep") {
         return true;
     }
 
@@ -243,14 +376,25 @@ fn included_changed_files<'a>(prefix: &str, changed_files: &'a [String]) -> Vec<
 fn main() -> std::io::Result<()> {
     println!("Detecting file changes for CI/CD...\n");
 
-    let changed_files = get_changed_files()?;
+    let event_name = env::var("GITHUB_EVENT_NAME").unwrap_or_default();
+    let event = env::var_os("GITHUB_EVENT_PATH")
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    // An unreadable Actions payload is unverified. Outside Actions retain the
+    // local first-parent comparison used by offline callers.
+    let unknown = Value::Null;
+    let event = event
+        .as_ref()
+        .or_else(|| env::var_os("GITHUB_ACTIONS").map(|_| &unknown));
+    let (changed_files, base) = get_changed_files_in_repo(Path::new("."), &event_name, event)?;
+    set_output("compare-base", base.as_deref().unwrap_or_default())?;
 
     println!("Changed files:");
     if changed_files.is_empty() {
         println!("  (none)");
     } else {
         for file in &changed_files {
-            println!("  {}", file);
+            println!("  {}", file.escape_debug());
         }
     }
     println!();
@@ -293,7 +437,7 @@ fn main() -> std::io::Result<()> {
         println!("  (none)");
     } else {
         for file in &included_files {
-            println!("  {}", file);
+            println!("  {}", file.escape_debug());
         }
     }
     println!();
@@ -315,6 +459,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn local_changes(repo: &Path, event_name: &str) -> Vec<String> {
+        get_changed_files_in_repo(repo, event_name, None).unwrap().0
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -405,17 +553,13 @@ mod tests {
         let repo = create_merge_repo();
         run_git(&repo, &["checkout", "feature"]);
         run_git(&repo, &["commit", "--allow-empty", "-m", "Empty commit"]);
-        assert!(get_changed_files_in_repo(&repo, "push").unwrap().is_empty());
+        assert!(local_changes(&repo, "push").is_empty());
         run_git(&repo, &["checkout", "main"]);
         run_git(
             &repo,
             &["merge", "--no-ff", "feature", "-m", "Merge empty commit"],
         );
-        assert!(
-            get_changed_files_in_repo(&repo, "pull_request")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(local_changes(&repo, "pull_request").is_empty());
     }
 
     #[test]
@@ -505,7 +649,7 @@ mod tests {
                 "docs/case-studies/issue-109/repro.md",
             ] {
                 let repo = create_single_change_merge_repo(file_path);
-                let changed_files = get_changed_files_in_repo(&repo, event_name).unwrap();
+                let changed_files = local_changes(&repo, event_name);
 
                 assert_eq!(changed_files, [file_path]);
                 assert!(
@@ -570,7 +714,7 @@ mod tests {
     #[test]
     fn examples_only_pull_request_activates_no_output_in_multi_language_layout() {
         let repo = create_single_change_merge_repo("rust/examples/demo.rs");
-        let changed_files = get_changed_files_in_repo(&repo, "pull_request").unwrap();
+        let changed_files = local_changes(&repo, "pull_request");
 
         assert_eq!(changed_files, ["rust/examples/demo.rs"]);
         assert!(
@@ -591,7 +735,7 @@ mod tests {
     fn push_merge_commit_detects_full_first_parent_merge_diff() {
         let repo = create_merge_repo();
 
-        let changed_files = get_changed_files_in_repo(&repo, "push").unwrap();
+        let changed_files = local_changes(&repo, "push");
 
         assert!(
             changed_files.iter().any(|file| file == "src/lib.rs"),
@@ -615,10 +759,105 @@ mod tests {
     }
 
     #[test]
+    fn synchronize_narrows_only_with_a_successful_run_on_the_same_pr_base() {
+        let repo = create_merge_repo();
+        let parents = commit_parents(&repo, "HEAD").unwrap();
+        let [base, after] = parents.as_slice() else {
+            panic!("expected two merge parents");
+        };
+        let before = exec_in("git", &["rev-parse", "feature^"], Some(&repo))
+            .unwrap()
+            .trim()
+            .to_string();
+        let event = serde_json::json!({
+            "action": "synchronize", "number": 17, "before": before, "after": after,
+            "pull_request": {"base": {"sha": base}}
+        });
+        let receipt = serde_json::json!({
+            "head_sha": before, "pull_requests": [
+                {"number": 17, "base": {"sha": base}, "head": {"sha": before}}
+            ]
+        });
+        let verified = green_pr_base(&repo, &event, &parents, |kind, filter| {
+            assert_eq!(kind, "pull_request");
+            assert_eq!(filter, format!("head_sha={before}"));
+            Some(vec![receipt.clone()])
+        });
+        assert_eq!(verified.as_deref(), Some(before.as_str()));
+        let files = exec_in("git", &["diff", "--name-only", &before, after], Some(&repo)).unwrap();
+        assert_eq!(files.trim(), "docs/notes.md");
+        assert!(is_excluded_from_code_changes("", "src/nested/.gitkeep"));
+
+        for results in [
+            None,
+            Some(vec![]),
+            Some(vec![serde_json::json!({"head_sha": before})]),
+        ] {
+            assert_eq!(green_pr_base(&repo, &event, &parents, |_, _| results), None);
+        }
+        let mut wrong_base = receipt.clone();
+        wrong_base["pull_requests"][0]["base"]["sha"] = serde_json::json!(after);
+        assert_eq!(
+            green_pr_base(&repo, &event, &parents, |_, _| Some(vec![wrong_base])),
+            None
+        );
+        for (field, invalid) in [
+            ("after", base.as_str()),
+            ("before", "0000000000000000000000000000000000000000"),
+            ("before", after.as_str()),
+            ("action", "opened"),
+        ] {
+            let mut invalid_event = event.clone();
+            invalid_event[field] = serde_json::json!(invalid);
+            let (files, anchor) =
+                get_changed_files_in_repo(&repo, "pull_request", Some(&invalid_event)).unwrap();
+            assert_eq!(anchor.as_deref(), Some(base.as_str()));
+            assert_eq!(files, ["docs/notes.md", "src/lib.rs"]);
+        }
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn push_uses_a_green_ancestor_and_checks_everything_without_a_receipt() {
+        let repo = create_merge_repo();
+        let head = exec_in("git", &["rev-parse", "HEAD"], Some(&repo)).unwrap();
+        let head = head.trim();
+        let parents = commit_parents(&repo, "HEAD").unwrap();
+        let event =
+            serde_json::json!({"ref": "refs/heads/main", "before": parents[1], "after": head});
+        let calls = std::cell::RefCell::new(Vec::new());
+        let anchor = green_push_base(&repo, &event, head, |kind, filter| {
+            assert_eq!(kind, "push");
+            calls.borrow_mut().push(filter.to_string());
+            Some(if filter == "branch=main" {
+                vec![
+                    serde_json::json!({"head_branch": "main", "head_sha": head}),
+                    serde_json::json!({"head_branch": "other", "head_sha": parents[1]}),
+                    serde_json::json!({"head_branch": "main", "head_sha": parents[0]}),
+                ]
+            } else {
+                vec![]
+            })
+        });
+        assert_eq!(
+            *calls.borrow(),
+            [
+                format!("head_sha={}", parents[1]),
+                "branch=main".to_string()
+            ]
+        );
+        assert_eq!(anchor.as_deref(), Some(parents[0].as_str()));
+        let (files, anchor) = get_changed_files_in_repo(&repo, "push", Some(&Value::Null)).unwrap();
+        assert_eq!(anchor, None);
+        assert_eq!(files, ["Cargo.toml", "docs/notes.md", "src/lib.rs"]);
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn pull_request_synthetic_merge_checks_code_before_docs_only_followup() {
         let repo = create_merge_repo();
 
-        let changed_files = get_changed_files_in_repo(&repo, "pull_request").unwrap();
+        let changed_files = local_changes(&repo, "pull_request");
 
         assert_eq!(
             changed_files,

@@ -26,14 +26,10 @@ function fixture(fn) {
 test('tracked ignored logs, experiments and literal paths are scanned; untracked output is skipped',
   { timeout: 60000 }, () => fixture(({ dir, git, run }) => {
     writeFileSync(join(dir, 'untracked.log'), secret);
+    git('check-ignore', 'untracked.log');
     assert.equal(run().status, 0);
     writeFileSync(join(dir, 'baseline.log'), secret);
     git('add', '-f', 'baseline.log');
-    const oldCommand = spawnSync(process.execPath, [
-      new URL('../secretlint/node_modules/secretlint/bin/secretlint.js', import.meta.url).pathname,
-      '--secretlintignore', '.gitignore', '**/*',
-    ], { cwd: dir, encoding: 'utf8', timeout: 20000 });
-    assert.equal(oldCommand.status, 0, oldCommand.stderr);
     assert.equal(run().status, 1, 'the same tracked ignored credential must now fail');
     git('rm', '-f', 'baseline.log');
     for (const file of ['evidence.log', 'experiments/probe.txt', 'literal[1].log', '-option.log', 'space name.log', 'line\nbreak.log']) {
@@ -43,6 +39,7 @@ test('tracked ignored logs, experiments and literal paths are scanned; untracked
       const result = run();
       assert.equal(result.status, 1, result.stdout + result.stderr);
       assert.match(result.stdout, /AWS/);
+      assert.ok(!result.stdout.includes('A'.repeat(40)), 'diagnostics must mask credentials');
       git('rm', '-f', '--', file);
     }
   }));

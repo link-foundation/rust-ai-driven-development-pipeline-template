@@ -6,6 +6,7 @@ neither the rerun decision nor the status-gate report needs network access.
 The fixtures mirror run 40954664492 (Desktop Release, "Build macos-arm64":
 cancelled, no steps, empty runner_name, "not acquired" annotation).
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts' / 'unacquired-jobs.py'
@@ -68,6 +70,41 @@ SUPERSEDED_QUEUED = job(3, 'Build windows-x64', 'cancelled')
 SUCCESS = job(4, 'Resolve', 'success', steps=3, runner='GitHub Actions 1')
 
 
+class GitHubCliRetries(unittest.TestCase):
+    def test_retry_policy_distinguishes_reads_reruns_and_other_writes(self):
+        spec = importlib.util.spec_from_file_location('github_cli_retry', SCRIPT.with_name('github_cli_retry.py'))
+        retry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(retry)
+        scenarios = [
+            (('api', 'repos/o/r'), 'HTTP 502', 4),
+            (('api', '--method', 'GET', 'repos/o/r', '-f', 'status=success'), 'HTTP 429', 4),
+            (('run', 'view'), 'unexpected end of JSON input', 4),
+            (('run', 'list'), 'connection reset by peer', 4),
+            (('release', 'view'), 'operation timed out', 4),
+            (('api', 'repos/o/r'), 'HTTP 403', 1),
+            (('run', 'rerun', '1'), 'HTTP 502', 4),
+            (('run', 'rerun', '1'), 'connection reset by peer', 4),
+            (('run', 'rerun', '1'), 'unexpected end of JSON input', 1),
+            (('run', 'rerun', '1'), 'HTTP 429', 1),
+            (('api', 'repos/o/r', '-f', 'state=open'), 'HTTP 502', 1),
+            (('api', '--method=POST', 'repos/o/r'), 'HTTP 502', 1),
+        ]
+        for args, stderr, attempts in scenarios:
+            with self.subTest(args=args, stderr=stderr), patch.object(retry.time, 'sleep') as sleep:
+                error = subprocess.CompletedProcess(args, 1, '', stderr)
+                with patch.object(retry.subprocess, 'run', return_value=error) as run:
+                    self.assertIs(retry.run_gh(*args), error)
+                    self.assertEqual(run.call_count, attempts)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4][:attempts - 1])
+
+        with patch.object(retry.time, 'sleep'), patch.object(retry.subprocess, 'run', side_effect=[
+                subprocess.TimeoutExpired('gh', 15),
+                subprocess.CompletedProcess(('gh', 'run', 'list'), 0, '[]', ''),
+        ]) as run:
+            self.assertEqual(retry.run_gh('run', 'list').stdout, '[]')
+            self.assertEqual(run.call_count, 2)
+
+
 class UnacquiredJobs(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='issue-226-')
@@ -84,7 +121,7 @@ class UnacquiredJobs(unittest.TestCase):
         self.state.write_text(json.dumps({'jobs': jobs, 'annotations': annotations or {}, **extra}))
 
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('GITHUB_', 'GH_'))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('GITHUB_', 'GH_', 'PYTHON'))}
         env.update(GH_BIN=str(self.gh), FAKE_GH_STATE=str(self.state), FAKE_GH_LOG=str(self.log))
         env.update(extra)
         return env
@@ -96,7 +133,7 @@ class UnacquiredJobs(unittest.TestCase):
         return [c for c in self.calls() if c[:2] == ['run', 'rerun']]
 
     def unacquired_jobs(self, command, attempt=1, *extra):
-        return subprocess.run([sys.executable, '-I', str(SCRIPT), command, '--repository', REPO,
+        return subprocess.run([sys.executable, str(SCRIPT), command, '--repository', REPO,
                                '--run-id', str(RUN_ID), '--attempt', str(attempt), *extra],
                               capture_output=True, text=True, env=self.env(), timeout=30)
 

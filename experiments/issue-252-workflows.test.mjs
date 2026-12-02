@@ -64,7 +64,7 @@ printf '%s\\0' "$path" >> "$AUDITS"
   git('add', '--', ...locks);
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
 
-  const step = jobs('security')['cargo-audit'].steps.find(({ name }) => name?.startsWith('Audit committed Cargo.lock'));
+  const step = jobs('dependency-audit')['cargo-audit'].steps.find(({ name }) => name?.startsWith('Audit committed Cargo.lock'));
   const callLog = join(directory, 'audited');
   function audit(failLock = '') {
     writeFileSync(callLog, '');
@@ -139,4 +139,102 @@ test('checksum fragments are uploaded separately from desktop assets', () => {
   assert.match(fragmentPath, /^desktop-checksums\//);
   assert.match(assets, /^!desktop-dist\/\*\*\/\*\.partial$/m);
   assert.match(assets, /^!desktop-dist\/\*\*\/SHA256SUMS\.txt$/m);
+});
+
+test('all package and desktop release writers require an explicit successful audit', () => {
+  const name = 'dependency-audit';
+  const pipeline = jobs('release');
+  const desktop = jobs('desktop-release');
+  for (const [workflow, writers] of [
+    [pipeline, ['auto-release', 'manual-release', 'docker-publish', 'docker-merge-manifest']],
+    [desktop, ['finalize']],
+  ]) {
+    assert.equal(workflow[name].uses.split(' ')[0], './.github/workflows/dependency-audit.yml');
+    assert.equal(workflow[name].with['source-sha'], '${{ needs.javascript-first.outputs.tested-sha }}');
+    for (const writer of writers) {
+      const job = workflow[writer];
+      assert.ok(job.needs.includes(name), writer);
+      const condition = job.if.match(/needs\.dependency-audit\.result == 'success'/)?.[0];
+      assert.ok(condition && job.if.split(/\s&&\s/).includes(condition), writer);
+    }
+    for (const diagnostic of ['test', 'lint', 'build']) {
+      if (workflow[diagnostic]) assert.ok(!workflow[diagnostic].needs.includes(name), diagnostic);
+    }
+  }
+
+  const audit = jobs(name)['audit-status'].steps[0].run;
+  for (const variable of ['CARGO_RESULT', 'NPM_RESULT', 'PIP_RESULT']) {
+    for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+      const outcome = bash(audit, process.cwd(), {
+        CARGO_RESULT: 'success', NPM_RESULT: 'success', PIP_RESULT: 'success', [variable]: result,
+      });
+      assert.equal(outcome.status, result === 'success' ? 0 : 1, outcome.stdout + outcome.stderr);
+    }
+  }
+});
+
+test('npm audits cover tracked locks, including spaces, and fail if coverage is incomplete', (t) => {
+  const directory = fixture(t);
+  const git = (...args) => execFileSync('git', args, { cwd: directory, stdio: 'pipe' });
+  const packages = ['.github/locked package', 'experiments/more\nfiles\n'];
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'npm'), `#!/bin/bash
+[[ $# -eq 5 && $1 == audit && $2 == --package-lock-only && $3 == --ignore-scripts && $4 == --prefix ]] || exit 2
+printf '%s\\0' "$5" >> "$AUDITS"
+[[ "$5" != "$FAIL_PREFIX" ]]
+`, { mode: 0o755 });
+  git('init', '-q');
+  for (const path of [...packages, 'untracked']) {
+    mkdirSync(join(directory, path), { recursive: true });
+    writeFileSync(join(directory, path, 'package-lock.json'), '{}');
+  }
+  const lockfiles = packages.map((path) => `${path}/package-lock.json`);
+  const step = jobs('dependency-audit')['npm-audit'].steps.find(({ name }) => name?.startsWith('Audit committed npm'));
+  const callLog = join(directory, 'audited');
+  function audit(failPrefix = '') {
+    writeFileSync(callLog, '');
+    const result = bash(step.run, directory, {
+      PATH: `${bin}:${process.env.PATH}`, AUDITS: callLog, FAIL_PREFIX: failPrefix,
+    });
+    return { ...result, calls: readFileSync(callLog, 'utf8').split('\0').slice(0, -1) };
+  }
+
+  assert.equal(audit().status, 1, 'an empty inventory must fail');
+  git('add', '--', ...lockfiles);
+  const passing = audit();
+  assert.equal(passing.status, 0, passing.stderr);
+  assert.deepEqual(passing.calls, packages);
+  const denied = audit(packages[0]);
+  assert.equal(denied.status, 1);
+  assert.deepEqual(denied.calls, packages);
+  rmSync(join(directory, lockfiles[0]));
+  const missing = audit();
+  assert.equal(missing.status, 1);
+  assert.deepEqual(missing.calls, packages.slice(1));
+});
+
+test('release authentication uses opt-in and pre-commit runs before publishing', () => {
+  const release = jobs('release');
+  for (const writer of ['auto-release', 'manual-release']) {
+    const job = release[writer];
+    const auth = job.steps.find(({ id }) => id === 'crates_auth');
+    assert.match(auth.if, /^vars\.CRATES_IO_TRUSTED_PUBLISHING == 'true'/);
+    assert.equal(auth['continue-on-error'], undefined);
+    const credential = job.steps.find(({ name }) => name === 'Verify selected publishing credential');
+    assert.equal(credential.env.CARGO_REGISTRY_TOKEN, '${{ steps.crates_auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN || secrets.CARGO_TOKEN }}');
+    const notice = bash(credential.run.replace(/bash scripts\/preflight-credentials\.sh/, 'true'),
+      process.cwd(), { CRATES_IO_TRUSTED_PUBLISHING: '' });
+    assert.match(notice.stdout, /^::notice::.*registry token/);
+    assert.equal(bash(credential.run.replace(/bash scripts\/preflight-credentials\.sh/, 'true'),
+      process.cwd(), { CRATES_IO_TRUSTED_PUBLISHING: 'true' }).stdout, '');
+    assert.ok(job.needs.includes('pre-commit'));
+    assert.match(job.if, /needs\.pre-commit\.result == 'success'/);
+  }
+  const preCommit = release['pre-commit'];
+  assert.equal(preCommit.if, undefined);
+  const hooks = preCommit.steps.find(({ name }) => name === 'Run hooks on tracked files');
+  assert.match(hooks.run, /pip.*--require-hashes -r requirements-dev\.txt/);
+  assert.match(hooks.run, /pre-commit.*run --all-files/);
+  assert.equal(hooks.env.SKIP, 'cargo-fmt,cargo-clippy,cargo-test');
 });

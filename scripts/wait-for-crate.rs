@@ -25,6 +25,10 @@
 //!   - crate_available: 'true' when the version is visible, or 'skipped' for template defaults
 //!
 //! ```cargo
+//! [features]
+//! default = ["standalone-script"]
+//! standalone-script = []
+//!
 //! [dependencies]
 //! regex = "1.13.1"
 //! semver = "1.0.28"
@@ -42,7 +46,7 @@ use std::process::exit;
 use std::thread;
 use std::time::Duration;
 
-#[cfg(not(test))]
+#[cfg(any(not(test), feature = "standalone-script"))]
 #[path = "registry.rs"]
 mod registry;
 
