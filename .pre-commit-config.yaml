@@ -9,6 +9,7 @@ repos:
         exclude: '^(docs/case-studies/|dev/log/|CHANGELOG\.md$|\.gitkeep$)'
       - id: check-yaml
       - id: check-added-large-files
+        args: [--enforce-all]
       - id: check-merge-conflict
       - id: check-toml
       - id: debug-statements

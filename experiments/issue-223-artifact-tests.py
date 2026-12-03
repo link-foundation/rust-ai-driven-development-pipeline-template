@@ -32,10 +32,22 @@ class ArtifactExtraction(unittest.TestCase):
             for member, data in entries or [('nested/check.bin', bytes(range(256)))]:
                 archive.writestr(member, data)
 
-    def test_named_and_single_pattern_preserve_bytes(self):
+    def test_named_download_is_flat(self):
         self.archive()
         self.module.extract_artifacts(self.raw, self.dest, False)
         self.assertEqual((self.dest / 'nested/check.bin').read_bytes(), bytes(range(256)))
+
+    def test_lone_pattern_or_all_artifacts_preserves_name(self):
+        self.archive('artifact.zip')
+        self.module.extract_artifacts(self.raw, self.dest, nest_pattern_selection=True)
+        self.assertEqual((self.dest / 'artifact/nested/check.bin').read_bytes(), bytes(range(256)))
+        self.assertFalse((self.dest / 'nested').exists())
+        merged = self.root / 'merged'
+        self.module.extract_artifacts(self.raw, merged, True, True)
+        self.assertEqual((merged / 'nested/check.bin').read_bytes(), bytes(range(256)))
+        (self.raw / 'artifact.zip').rename(self.raw / 'unnamed')
+        with self.assertRaisesRegex(ValueError, 'carries no artifact name'):
+            self.module.extract_artifacts(self.raw, self.root / 'invalid', nest_pattern_selection=True)
 
     def test_multiple_layout_and_merge(self):
         self.archive('one/artifact', [('a.txt', b'one')])

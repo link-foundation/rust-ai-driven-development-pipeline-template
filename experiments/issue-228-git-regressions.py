@@ -76,14 +76,19 @@ os.execv(os.environ['REAL_GIT'], [os.environ['REAL_GIT'], *sys.argv[1:]])
     def test_initial_commit_and_successful_empty_diff_are_distinct(self):
         result = self.run_detector()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('rs-changed=true', self.output.read_text())
+        initial = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(initial['rs-changed'], 'true')
+        self.assertEqual(initial['compare-base'], '')
+        initial_sha = self.command([self.git, 'rev-parse', 'HEAD'], check=True).stdout.strip()
         self.output.unlink()
         self.command([self.git, 'commit', '--allow-empty', '-qm', 'empty'], check=True)
         result = self.run_detector()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.output.read_text().splitlines()), 5)
-        self.assertTrue(all(line.endswith('=false') for line in self.output.read_text().splitlines()))
-        self.assertNotIn('listing all files', result.stdout)
+        outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(outputs.pop('compare-base'), initial_sha)
+        self.assertEqual(len(outputs), 5)
+        self.assertTrue(all(value == 'false' for value in outputs.values()))
+        self.assertNotIn('checking the full tree', result.stdout)
 
     def test_failed_git_evidence_is_fatal(self):
         for operation in ['all', 'rev-parse', 'cat-file', 'ls-tree']:

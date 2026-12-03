@@ -20,58 +20,21 @@ env:
 jobs:
   javascript-first:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-javascript-first-caller
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-javascript-first-caller
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     uses: ./.github/workflows/javascript-first-gate.yml # zizmor: ignore[self-repository]
     with:
       source-sha: ${{ github.sha }}
 
-  cargo-audit:
-    if: needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha
-    needs: [javascript-first]
-    name: Cargo audit
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  dependency-audit:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-cargo-audit
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.javascript-first.outputs.tested-sha == github.sha && github.sha }}
-          persist-credentials: false
-
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-audit@0.23.0
-
-      - name: Validate locked dependency graph
-        run: cargo metadata --locked --format-version 1 > /dev/null
-
-      - name: Audit committed Cargo.lock files
-        # Unmaintained, unsound and yanked findings must fail the audit.
-        run: |
-          set -euo pipefail
-          locks="$(mktemp)"
-          trap 'rm -f "$locks"' EXIT
-          git ls-files -z -- 'Cargo.lock' '*/Cargo.lock' > "$locks"
-          if [[ ! -s "$locks" ]]; then
-            echo '::error::No tracked Cargo.lock files to audit'
-            exit 1
-          fi
-
-          status=0
-          while IFS= read -r -d '' lock; do
-            if [[ ! -f "$lock" ]]; then
-              printf '::error::%q is committed but not checked out\n' "$lock"
-              status=1
-              continue
-            fi
-            printf '::group::Auditing %q\n' "$lock"
-            cargo audit --file "./$lock" --deny warnings || status=1
-            echo '::endgroup::'
-          done < "$locks"
-          exit "$status"
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-audit
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    needs: [javascript-first]
+    if: needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha
+    uses: ./.github/workflows/dependency-audit.yml # zizmor: ignore[self-repository]
+    with:
+      source-sha: ${{ needs.javascript-first.outputs.tested-sha }}
 
   codeql:
     if: needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha
@@ -80,8 +43,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-codeql-${{ matrix.language }}
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-codeql-${{ matrix.language }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
       security-events: write
@@ -126,8 +89,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-dependency-graph
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-graph
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     outputs:
       enabled: ${{ steps.graph.outputs.enabled }}
     steps:
@@ -154,8 +117,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-dependency-review
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-review
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
       pull-requests: write
@@ -177,7 +140,7 @@ jobs:
     name: Pipeline Status
     needs:
       - javascript-first
-      - cargo-audit
+      - dependency-audit
       - codeql
       - dependency-review
       - dependency-graph

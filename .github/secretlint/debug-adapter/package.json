@@ -1,0 +1,6 @@
+{
+  "name": "secretlint-diagnostics",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs"
+}

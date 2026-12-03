@@ -156,6 +156,8 @@ external Cargo paths and Rust symlinks retain repository-wide validation. Existi
 regular `.changeset/*.md` fragments may be consumed, while additions/edits remain
 refused. This guard supplements ReleaseIndex's checks on uncommitted writes.
 
-Read-only checks cancel superseded work on every ref, including main. The status
-gate excuses a cancelled job only when its workflow opts into cancellation and
-the branch has moved; current-run cancellations and cancelled writers still fail.
+Read-only checks share a replacement group for pull-request synchronize events.
+Push checks are scoped to the commit SHA. Manual and other events are scoped to
+the run ID. The status gate excuses a cancelled check only when its workflow
+opts into cancellation and the branch has moved. Current-run cancellations and
+cancelled writers still fail.

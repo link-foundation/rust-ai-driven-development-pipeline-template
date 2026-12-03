@@ -55,30 +55,68 @@ env:
   # Optional: set repository variable DOCKERHUB_IMAGE to namespace/image to publish Docker Hub releases.
   DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
 
-# Concurrency is intentionally job-scoped. Each read-only job cancels only its
-# superseded counterpart for the same ref, including main. The terminal status
-# gate excuses cancellation only for a superseded cancellable job. Jobs that can
+# Concurrency is job-scoped. PR synchronize runs can replace one another.
+# Push checks have a group per commit and manual checks have one per run.
+# The terminal status gate excuses only superseded PR checks. Jobs that can
 # mutate repositories, registries, releases, or Pages all use one shared
 # concurrency group instead. A write that has started is never cancelled, and
 # GitHub queues up to 100 pending writers without replacing them.
 jobs:
   javascript-first:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-javascript-first-caller
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-javascript-first-caller
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     uses: ./.github/workflows/javascript-first-gate.yml # zizmor: ignore[self-repository]
     with:
       source-sha: ${{ github.sha }}
+
+  dependency-audit:
+    concurrency:
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-audit
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    needs: [javascript-first]
+    if: >-
+      needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'instant'))
+    # Security runs the audits on PRs and on the weekly schedule.
+    # This receipt is needed for either path that creates a release.
+    uses: ./.github/workflows/dependency-audit.yml # zizmor: ignore[self-repository]
+    with:
+      source-sha: ${{ needs.javascript-first.outputs.tested-sha }}
+
+  pre-commit:
+    name: Pre-commit checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-pre-commit
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python # zizmor: ignore[self-repository]
+      - name: Run hooks on tracked files
+        env:
+          SKIP: cargo-fmt,cargo-clippy,cargo-test
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pre-commit-venv"
+          "$RUNNER_TEMP/pre-commit-venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
+          "$RUNNER_TEMP/pre-commit-venv/bin/pre-commit" run --all-files --show-diff-on-failure
 
   # === DETECT CHANGES - determines which jobs should run ===
   detect-changes:
     needs: [javascript-first]
     name: Detect Changes
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-detect-changes
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-detect-changes
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     if: ${{ needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha && (github.event_name != 'workflow_dispatch') }}
     outputs:
       rs-changed: ${{ steps.changes.outputs.rs-changed }}
@@ -86,6 +124,7 @@ jobs:
       workflow-changed: ${{ steps.changes.outputs.workflow-changed }}
       any-code-changed: ${{ steps.changes.outputs.any-code-changed }}
       docs-changed: ${{ steps.changes.outputs.docs-changed }}
+      compare-base: ${{ steps.changes.outputs.compare-base }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -106,7 +145,7 @@ jobs:
       - name: Detect changes
         id: changes
         env:
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
         run: rust-script scripts/detect-code-changes.rs
 
   # === DOCS VALIDATION - required documents and their sections (issue #161) ===
@@ -120,8 +159,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-validate-docs
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-validate-docs
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes]
     if: ${{ needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha && (needs.detect-changes.outputs.docs-changed == 'true') }}
     steps:
@@ -143,6 +182,9 @@ jobs:
   # why the publishing jobs gate on `result == 'success'` rather than on the
   # run being green.
   release-preflight:
+    concurrency:
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-release-preflight
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     if: needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha
     needs: [javascript-first]
     name: Release Preflight
@@ -167,6 +209,7 @@ jobs:
               ) && 'release' || 'report'
             }}
           CRATES_PREFLIGHT_PHASE: availability
+          CRATES_IO_TRUSTED_PUBLISHING: ${{ vars.CRATES_IO_TRUSTED_PUBLISHING }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           CARGO_TOKEN: ${{ secrets.CARGO_TOKEN }}
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
@@ -181,8 +224,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-changelog
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-changelog
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes]
     if: ${{ needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha && (github.event_name == 'pull_request' && needs.detect-changes.outputs.any-code-changed == 'true') }}
     steps:
@@ -216,8 +259,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-version-check
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-version-check
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     if: ${{ needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha && (github.event_name == 'pull_request') }}
     steps:
       - uses: actions/checkout@v7
@@ -252,8 +295,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-secrets-scan
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-secrets-scan
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -269,7 +312,7 @@ jobs:
         run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
 
       - name: Install locked secretlint
-        # secretlint@13.1.0 and @secretlint/secretlint-rule-preset-recommend@13.1.0
+        # The locked Secretlint core includes the recommended rules.
         run: npm ci --prefix .github/secretlint --ignore-scripts --no-audit --no-fund
 
       - name: Install locked dependency policy parsers
@@ -295,8 +338,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-fresh-merge
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-fresh-merge
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes]
     if: ${{ needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha && (github.event_name == 'pull_request' && needs.detect-changes.outputs.any-code-changed == 'true') }}
     steps:
@@ -351,8 +394,8 @@ jobs:
     # accepted exemption from the budget invariant (see tests/unit/ci-cd/issue_135.rs).
     timeout-minutes: 60
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-docker-build
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-docker-build
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes]
     if: ${{ needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha && (!cancelled() && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.any-code-changed == 'true')) }}
     steps:
@@ -398,8 +441,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-cargo-lock
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-cargo-lock
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes]
     if: |
       needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
@@ -437,8 +480,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-lint
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-lint
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes, cargo-lock]
     # Note: !cancelled() is required because detect-changes is skipped on workflow_dispatch,
     # and without it, this job would also be skipped even though its condition includes workflow_dispatch.
@@ -539,14 +582,16 @@ jobs:
   # === TEST ===
   # Test runs independently of changelog check and only for code-affecting changes
   test:
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     name: Test (${{ matrix.os }}, Rust ${{ matrix.toolchain }})
     runs-on: ${{ matrix.os }}
     # Backstop only. The budgeted steps below own the real deadline; see
     # scripts/run-with-budget-warning.sh for why that distinction matters.
     timeout-minutes: 30
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-test-${{ matrix.os }}-${{ matrix.toolchain }}
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-test-${{ matrix.os }}-${{ matrix.toolchain }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes, cargo-lock]
     # Note: !cancelled() is required because detect-changes is skipped on workflow_dispatch,
     # and without it, this job would also be skipped even though its condition includes workflow_dispatch.
@@ -582,6 +627,17 @@ jobs:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
           toolchain: ${{ matrix.toolchain }}
+
+      - name: Assert active toolchain
+        shell: bash
+        run: |
+          for tool in rustc cargo; do
+            version="$("$tool" --version | awk '{print $2}')"
+            if [[ "$version" != "$RUSTUP_TOOLCHAIN" ]]; then
+              echo "::error::$tool uses $version, expected $RUSTUP_TOOLCHAIN"
+              exit 1
+            fi
+          done
 
       - name: Cache cargo registry on Windows
         if: runner.os == 'Windows'
@@ -642,12 +698,14 @@ jobs:
   # rebase-before-stage ordering in version-and-commit.rs — never execute
   # unless a job runs `rust-script --test` on them explicitly.
   script-tests:
+    env:
+      CARGO_BUILD_WARNINGS: deny
     name: Release Script Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-script-tests
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-script-tests
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes, cargo-lock]
     # Note: !cancelled() is required because detect-changes is skipped on workflow_dispatch,
     # and without it, this job would also be skipped even though its condition includes workflow_dispatch.
@@ -725,8 +783,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-coverage
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-coverage
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, detect-changes, cargo-lock]
     env:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -766,7 +824,7 @@ jobs:
             ${{ runner.os }}-cargo-coverage-
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
         with:
           # The `cargo-llvm-cov` ref is what supplied the tool name; once
           # pinned to a hash the input has to be restated explicitly.
@@ -809,8 +867,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-build
-      cancel-in-progress: true
+      group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-build
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [javascript-first, lint, test, script-tests]
     if: ${{ needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha && (!cancelled() && needs.lint.result == 'success' && needs.test.result == 'success' && needs.script-tests.result == 'success') }}
     steps:
@@ -865,7 +923,7 @@ jobs:
   # This job automatically bumps version based on fragments in changelog.d/
   auto-release:
     name: Auto Release
-    needs: [javascript-first, lint, test, build, coverage, docker-build, validate-docs, changelog, secrets-scan, version-check, fresh-merge, release-preflight]
+    needs: [javascript-first, lint, test, build, coverage, docker-build, validate-docs, changelog, secrets-scan, version-check, fresh-merge, release-preflight, dependency-audit, pre-commit]
     outputs:
       docker_enabled: ${{ steps.dockerhub.outputs.enabled }}
       release_version: ${{ steps.release-metadata.outputs.version }}
@@ -881,7 +939,9 @@ jobs:
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
       needs.release-preflight.result == 'success' &&
+      needs.dependency-audit.result == 'success' &&
       needs.build.result == 'success' &&
+      needs.pre-commit.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
@@ -939,15 +999,19 @@ jobs:
       - name: Authenticate with crates.io (trusted publishing)
         id: crates_auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        continue-on-error: true # Existing repositories may still need token fallback.
-        if: steps.check.outputs.should_release == 'true' && steps.check.outputs.crate_published != 'true'
+        if: vars.CRATES_IO_TRUSTED_PUBLISHING == 'true' && steps.check.outputs.should_release == 'true' && steps.check.outputs.crate_published != 'true'
 
       - name: Verify selected publishing credential
         if: steps.check.outputs.should_release == 'true' && steps.check.outputs.crate_published != 'true'
         env:
           PREFLIGHT_MODE: release
+          CRATES_IO_TRUSTED_PUBLISHING: ${{ vars.CRATES_IO_TRUSTED_PUBLISHING }}
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN || secrets.CARGO_TOKEN }}
-        run: bash scripts/preflight-credentials.sh
+        run: |
+          if [[ ! "$CRATES_IO_TRUSTED_PUBLISHING" =~ ^[Tt][Rr][Uu][Ee]$ ]]; then
+            echo '::notice::crates.io trusted publishing is disabled. Using the configured registry token.'
+          fi
+          bash scripts/preflight-credentials.sh
 
       - name: Collect changelog and bump version
         id: version
@@ -1073,7 +1137,7 @@ jobs:
   # Manual release via workflow_dispatch - only after CI passes
   manual-release:
     name: Instant Release
-    needs: [javascript-first, lint, test, build, coverage, docker-build, validate-docs, changelog, secrets-scan, version-check, fresh-merge, release-preflight]
+    needs: [javascript-first, lint, test, build, coverage, docker-build, validate-docs, changelog, secrets-scan, version-check, fresh-merge, release-preflight, dependency-audit, pre-commit]
     outputs:
       docker_enabled: ${{ steps.dockerhub.outputs.enabled }}
       release_version: ${{ steps.version.outputs.new_version }}
@@ -1090,7 +1154,9 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.event.inputs.release_mode == 'instant' &&
       needs.release-preflight.result == 'success' &&
+      needs.dependency-audit.result == 'success' &&
       needs.build.result == 'success' &&
+      needs.pre-commit.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
@@ -1137,13 +1203,18 @@ jobs:
       - name: Authenticate with crates.io (trusted publishing)
         id: crates_auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        continue-on-error: true # Existing repositories may still need token fallback.
+        if: vars.CRATES_IO_TRUSTED_PUBLISHING == 'true'
 
       - name: Verify selected publishing credential
         env:
           PREFLIGHT_MODE: release
+          CRATES_IO_TRUSTED_PUBLISHING: ${{ vars.CRATES_IO_TRUSTED_PUBLISHING }}
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN || secrets.CARGO_TOKEN }}
-        run: bash scripts/preflight-credentials.sh
+        run: |
+          if [[ ! "$CRATES_IO_TRUSTED_PUBLISHING" =~ ^[Tt][Rr][Uu][Ee]$ ]]; then
+            echo '::notice::crates.io trusted publishing is disabled. Using the configured registry token.'
+          fi
+          bash scripts/preflight-credentials.sh
 
       - name: Version and commit
         id: version
@@ -1240,8 +1311,8 @@ jobs:
   # builds run in parallel without racing to update a shared image tag.
   release-javascript-first:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-release-javascript-first-caller
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-release-javascript-first-caller
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [auto-release, manual-release]
     if: ${{ !cancelled() && (needs.auto-release.outputs.tested-sha != '' || needs.manual-release.outputs.tested-sha != '') }}
     uses: ./.github/workflows/javascript-first-gate.yml # zizmor: ignore[self-repository]
@@ -1250,11 +1321,12 @@ jobs:
 
   docker-publish:
     name: Publish Docker / ${{ matrix.platform }}
-    needs: [release-javascript-first, auto-release, manual-release, release-preflight]
+    needs: [release-javascript-first, auto-release, manual-release, release-preflight, dependency-audit]
     if: |
       needs.release-javascript-first.result == 'success' &&
       !cancelled() &&
       needs.release-preflight.result == 'success' &&
+      needs.dependency-audit.result == 'success' &&
       (needs.auto-release.result == 'success' || needs.manual-release.result == 'success') &&
       (needs.auto-release.outputs.docker_enabled == 'true' || needs.manual-release.outputs.docker_enabled == 'true')
     strategy:
@@ -1330,11 +1402,12 @@ jobs:
 
   docker-merge-manifest:
     name: Publish Docker manifest
-    needs: [javascript-first, auto-release, manual-release, docker-publish, release-preflight]
+    needs: [javascript-first, auto-release, manual-release, docker-publish, release-preflight, dependency-audit]
     if: |
       needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
       !cancelled() &&
       needs.release-preflight.result == 'success' &&
+      needs.dependency-audit.result == 'success' &&
       needs.docker-publish.result == 'success'
     concurrency:
       group: main-writer-${{ github.repository }}
@@ -1552,6 +1625,8 @@ jobs:
     name: Pipeline Status
     needs:
       - javascript-first
+      - dependency-audit
+      - pre-commit
       - detect-changes
       - validate-docs
       - release-preflight

@@ -2,12 +2,19 @@
   "private": true,
   "description": "Locked CI credential scanner",
   "devDependencies": {
-    "@secretlint/secretlint-rule-preset-recommend": "13.1.0",
-    "secretlint": "13.1.0"
+    "@secretlint/core": "14.1.0",
+    "@secretlint/source-creator": "14.1.0",
+    "debug": "file:./debug-adapter",
+    "weald": "1.1.3"
   },
   "engines": {
     "node": ">=26.13.1",
     "npm": ">=12.2.2"
   },
-  "packageManager": "npm@12.2.2"
+  "packageManager": "npm@12.2.2",
+  "overrides": {
+    "@secretlint/core": {
+      "debug": "$debug"
+    }
+  }
 }

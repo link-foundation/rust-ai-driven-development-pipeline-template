@@ -132,20 +132,28 @@ class PipelineRegressions(unittest.TestCase):
 
     def test_real_release_cancel_policies_and_unknowns_fail_closed(self):
         names = re.findall(r'^  ([\w-]+):$', (WORKFLOWS / 'release.yml').read_text(), re.M)
-        for ref, expected in [('refs/pull/7/merge', 'true'), ('refs/heads/main', 'true')]:
-            p = run(['bash', str(SCRIPTS / 'read-job-cancel-in-progress.sh'), *names], env={
-                'WORKFLOW_FILE': str(WORKFLOWS / 'release.yml'), 'GITHUB_REF': ref})
-            values = dict(line.split('\t') for line in p.stdout.splitlines())
-            self.assertNotIn('unknown', values.values(), p.stdout)
-            self.assertEqual(values['test'], expected)
-        for ref, head, expected in [('refs/pull/7/merge', 'b'*40, 0),
-                                    ('refs/heads/main', 'b'*40, 0),
-                                    ('refs/pull/7/merge', 'a'*40, 1), ('', 'b'*40, 0)]:
-            p = run(['bash', str(SCRIPTS / 'check-pipeline-status.sh')], env={
-                'NEEDS_JSON': '{"test":{"result":"cancelled"}}', 'RUN_SHA': 'a'*40,
-                'BRANCH_HEAD_SHA': head, 'GITHUB_REF': ref,
-                'WORKFLOW_FILE': str(WORKFLOWS / 'release.yml')})
-            self.assertEqual(p.returncode, expected, p.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp) / 'event.json'
+            event.write_text(json.dumps({'action': 'synchronize'}))
+            for ref, kind, expected in [('refs/pull/7/merge', 'pull_request', 'true'),
+                                        ('refs/heads/main', 'push', 'false')]:
+                p = run(['bash', str(SCRIPTS / 'read-job-cancel-in-progress.sh'), *names], env={
+                    'WORKFLOW_FILE': str(WORKFLOWS / 'release.yml'), 'GITHUB_REF': ref,
+                    'GITHUB_EVENT_NAME': kind, 'GITHUB_EVENT_PATH': str(event),
+                })
+                values = dict(line.split('\t') for line in p.stdout.splitlines())
+                self.assertNotIn('unknown', values.values(), p.stdout)
+                self.assertEqual(values['test'], expected)
+            for ref, kind, head, expected in [('refs/pull/7/merge', 'pull_request', 'b'*40, 0),
+                                              ('refs/heads/main', 'push', 'b'*40, 1),
+                                              ('refs/pull/7/merge', 'pull_request', 'a'*40, 1),
+                                              ('', '', 'b'*40, 1)]:
+                p = run(['bash', str(SCRIPTS / 'check-pipeline-status.sh')], env={
+                    'NEEDS_JSON': '{"test":{"result":"cancelled"}}', 'RUN_SHA': 'a'*40,
+                    'BRANCH_HEAD_SHA': head, 'GITHUB_REF': ref,
+                    'GITHUB_EVENT_NAME': kind, 'GITHUB_EVENT_PATH': str(event),
+                    'WORKFLOW_FILE': str(WORKFLOWS / 'release.yml')})
+                self.assertEqual(p.returncode, expected, p.stdout)
 
     def test_pull_head_lookup_works_for_forks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -157,7 +165,9 @@ class PipelineRegressions(unittest.TestCase):
             env = {'NEEDS_JSON': '{"test":{"result":"cancelled"}}', 'RUN_SHA': 'a'*40,
                    'HEAD_REF': 'refs/pull/7/head', 'GIT_REMOTE': str(d),
                    'BRANCH_REF': 'absent-in-base', 'BRANCH_HEAD_SHA': '',
-                   'GITHUB_REF': 'refs/pull/7/merge', 'WORKFLOW_FILE': str(WORKFLOWS / 'release.yml')}
+                   'GITHUB_REF': 'refs/pull/7/merge', 'WORKFLOW_FILE': str(WORKFLOWS / 'release.yml'),
+                   'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_EVENT_PATH': str(d / 'event.json')}
+            (d / 'event.json').write_text(json.dumps({'action': 'synchronize'}))
             p = run(['bash', str(SCRIPTS / 'check-pipeline-status.sh')], env=env)
             self.assertEqual(p.returncode, 0, p.stdout)
 
@@ -177,9 +187,11 @@ class PipelineRegressions(unittest.TestCase):
                 self.assertEqual(p.stdout.strip(), f'check\t{expected}', p.stdout)
 
     def test_oidc_availability_does_not_replace_selected_token_proof(self):
-        for phase, expected in [('availability', 0), ('publish', 1)]:
+        for phase, opt_in, expected in [('availability', 'true', 0), ('availability', 'false', 1),
+                                        ('publish', 'true', 1)]:
             p = run(['bash', str(SCRIPTS / 'preflight-credentials.sh')], env={
                 'CRATES_PREFLIGHT_PHASE': phase, 'PREFLIGHT_MODE': 'release',
+                'CRATES_IO_TRUSTED_PUBLISHING': opt_in,
                 'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://example.invalid',
                 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture-only',
                 'CARGO_REGISTRY_TOKEN': '', 'CARGO_TOKEN': '',

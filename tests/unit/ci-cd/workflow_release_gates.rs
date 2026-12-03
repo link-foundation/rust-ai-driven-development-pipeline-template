@@ -76,8 +76,7 @@ fn pipeline_status_gate_covers_every_other_job() {
 fn pipeline_status_script_handles_all_conclusions() {
     /// (case name, `NEEDS_JSON`, `IS_MAIN`, extra env, expected success)
     type StatusCase<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str)], bool);
-    // Issue #156: a cancelled job on main is a hidden timeout only when this
-    // run was still the branch head; a superseded run's cancellation is churn.
+    // Push checks are scoped to a SHA, so a newer push cannot excuse cancellation.
     let cases: [StatusCase; 6] = [
         (
             "success",
@@ -119,7 +118,7 @@ fn pipeline_status_script_handles_all_conclusions() {
                     "1111111111111111111111111111111111111111",
                 ),
             ],
-            true,
+            false,
         ),
         (
             "cancelled on main while still the branch head",
@@ -144,6 +143,15 @@ fn pipeline_status_script_handles_all_conclusions() {
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("NEEDS_JSON", needs_json)
             .env("IS_MAIN", is_main)
+            .env(
+                "GITHUB_EVENT_NAME",
+                if is_main == "true" {
+                    "push"
+                } else {
+                    "pull_request"
+                },
+            )
+            .env_remove("GITHUB_EVENT_PATH")
             .env(
                 "GITHUB_REF",
                 if is_main == "true" {
@@ -177,10 +185,14 @@ fn pipeline_status_script_handles_all_conclusions() {
 fn release_workflow_builds_docker_image_on_pull_requests() {
     let workflow = release_workflow();
     let job = job_block(&workflow, "docker-build");
+    let condition = job
+        .lines()
+        .find(|line| line.starts_with("    if:"))
+        .unwrap();
 
     assert!(
         job.contains("needs.detect-changes.outputs.any-code-changed == 'true'")
-            && !job.contains("github.event_name == 'pull_request'"),
+            && !condition.contains("github.event_name == 'pull_request'"),
         "docker-build should validate code changes on PRs and main before release"
     );
     assert!(

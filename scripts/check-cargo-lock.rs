@@ -13,6 +13,10 @@
 //! Usage: rust-script scripts/check-cargo-lock.rs [--rust-root <path>]
 //!
 //! ```cargo
+//! [features]
+//! default = ["standalone-script"]
+//! standalone-script = []
+//!
 //! [dependencies]
 //! regex = "1.13.1"
 //! serde_json = "1.0.154"
@@ -24,7 +28,7 @@ use std::process::{Command, exit};
 
 use serde_json::Value;
 
-#[cfg(not(test))]
+#[cfg(any(not(test), feature = "standalone-script"))]
 #[path = "rust-paths.rs"]
 mod rust_paths;
 

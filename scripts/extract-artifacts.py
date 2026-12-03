@@ -27,7 +27,7 @@ def safe_destination(root, name):
     return destination
 
 
-def extract_artifacts(raw, destination, merge_multiple=False):
+def extract_artifacts(raw, destination, merge_multiple=False, nest_pattern_selection=False):
     raw, destination = Path(raw), Path(destination).absolute()
     downloads = sorted(raw.iterdir())
     if not downloads:
@@ -42,6 +42,11 @@ def extract_artifacts(raw, destination, merge_multiple=False):
         if len(archives) != 1 or not archives[0].is_file() or archives[0].is_symlink():
             raise ValueError(f'Expected one raw ZIP per artifact: {download}')
         output = destination / download.name if download.is_dir() and not merge_multiple else destination
+        if not merge_multiple and nest_pattern_selection and len(downloads) == 1 and not download.is_dir():
+            name = download.name.removesuffix('.zip')
+            if name in ('', '.', '..', download.name):
+                raise ValueError(f'A single artifact match carries no artifact name: {download.name}')
+            output = safe_destination(destination, name)
         with zipfile.ZipFile(archives[0]) as archive:
             for member in archive.infolist():
                 mode = member.external_attr >> 16
@@ -70,5 +75,6 @@ if __name__ == '__main__':
     parser.add_argument('raw', type=Path)
     parser.add_argument('destination', type=Path)
     parser.add_argument('--merge-multiple', action='store_true')
+    parser.add_argument('--nest-pattern-selection', action='store_true')
     args = parser.parse_args()
-    extract_artifacts(args.raw, args.destination, args.merge_multiple)
+    extract_artifacts(args.raw, args.destination, args.merge_multiple, args.nest_pattern_selection)

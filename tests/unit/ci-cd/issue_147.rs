@@ -123,17 +123,30 @@ fn rust_toolchain_pin_uses_verified_master_history() {
 /// default `toolchain:` input, so every pinned use has to restate it.
 #[test]
 fn hash_pinned_rust_toolchain_restates_the_toolchain_input() {
+    let pin = read("rust-toolchain.toml").parse::<toml::Table>().unwrap();
+    let channel = pin["toolchain"]["channel"].as_str().unwrap();
+    let manifest = read("Cargo.toml").parse::<toml::Table>().unwrap();
+    let msrv = manifest["package"]["rust-version"].as_str().unwrap();
+    let msrv = if msrv.matches('.').count() == 1 {
+        format!("{msrv}.0")
+    } else {
+        msrv.to_string()
+    };
+    let release = read(".github/workflows/release.yml");
+    assert!(release.contains("RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}"));
+    assert!(release.contains("name: Assert active toolchain"));
+    assert!(release.contains(&format!("toolchain: ['{channel}']")));
+    assert!(release.contains(&format!("toolchain: '{msrv}'")));
     for (name, body) in all_workflows() {
         for (index, _) in body.match_indices("uses: dtolnay/rust-toolchain@") {
-            let tail = &body[index..];
-            let block: String = tail.lines().take(8).collect::<Vec<_>>().join("\n");
+            let input = body[index..]
+                .lines()
+                .take(8)
+                .find_map(|line| line.trim().strip_prefix("toolchain: "))
+                .expect("pinned action requires a toolchain input");
             assert!(
-                block.contains("toolchain: 1.100.0")
-                    || (block.contains("toolchain: ${{ matrix.toolchain }}")
-                        && body.contains("toolchain: ['1.100.0']")
-                        && body.contains("toolchain: '1.85.0'")),
-                "{name} uses a hash-pinned dtolnay/rust-toolchain without restating `toolchain: 1.100.0`; \
-                 the action would otherwise install the wrong toolchain"
+                input == channel || (name == "release.yml" && input == "${{ matrix.toolchain }}"),
+                "{name} uses toolchain {input}; rust-toolchain.toml specifies {channel}"
             );
         }
     }

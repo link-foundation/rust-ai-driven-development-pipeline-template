@@ -36,9 +36,11 @@ runs:
       env:
         RAW: ${{ steps.raw.outputs.path }}
         DESTINATION: ${{ inputs.path }}
+        NAME: ${{ inputs.name }}
         MERGE: ${{ inputs.merge-multiple }}
         ACTION_DIRECTORY: ${{ github.action_path }}
       run: |
         args=()
         if [ "$MERGE" = true ]; then args+=(--merge-multiple); fi
+        if [ -z "$NAME" ]; then args+=(--nest-pattern-selection); fi
         python3 "$ACTION_DIRECTORY/../../../scripts/extract-artifacts.py" "$RAW" "$DESTINATION" "${args[@]}"

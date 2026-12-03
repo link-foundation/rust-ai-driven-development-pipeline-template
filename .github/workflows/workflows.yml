@@ -20,8 +20,8 @@ env:
 jobs:
   javascript-first:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-javascript-first-caller
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-javascript-first-caller
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     uses: ./.github/workflows/javascript-first-gate.yml # zizmor: ignore[self-repository]
     with:
       source-sha: ${{ github.sha }}
@@ -31,8 +31,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-artifact-roundtrip
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-artifact-roundtrip
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,12 +66,17 @@ jobs:
           path: artifact-separate
       - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository]
         with:
+          pattern: extraction-one*
+          path: artifact-lone
+      - uses: ./.github/actions/download-artifact # zizmor: ignore[self-repository]
+        with:
           pattern: extraction-*
           path: artifact-merged
           merge-multiple: true
       - name: Verify downloaded bytes and layouts
         run: |
           cmp artifact-fixture/one/check.bin artifact-named/check.bin
+          cmp artifact-fixture/one/check.bin artifact-lone/extraction-one/check.bin
           cmp artifact-fixture/one/check.bin artifact-separate/extraction-one/check.bin
           cmp artifact-fixture/two/second.txt artifact-separate/extraction-two/second.txt
           cmp artifact-fixture/one/check.bin artifact-merged/check.bin
@@ -82,8 +87,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-actionlint
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-actionlint
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -116,8 +121,8 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-zizmor
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-zizmor
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -173,8 +178,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-shellcheck
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-shellcheck
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -188,7 +193,6 @@ jobs:
           "$RUNNER_TEMP/shellcheck-venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
           git ls-files -z '*.sh' | xargs -0 "$RUNNER_TEMP/shellcheck-venv/bin/shellcheck"
           git ls-files -z '*.py' | xargs -0 "$RUNNER_TEMP/shellcheck-venv/bin/pyflakes"
-          "$RUNNER_TEMP/shellcheck-venv/bin/pip-audit" --strict --disable-pip --require-hashes -r requirements-dev.txt
 
   workflow-tools:
     if: needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha
@@ -197,8 +201,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-workflow-tools
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-workflow-tools
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -210,10 +214,12 @@ jobs:
         with:
           toolchain: 1.100.0
 
-      - name: Check per-job tool installation
+      - name: Check per-job tool installation and pinned manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           rustc scripts/check-workflow-tools.rs -o "$RUNNER_TEMP/check-workflow-tools"
-          "$RUNNER_TEMP/check-workflow-tools" --verbose
+          "$RUNNER_TEMP/check-workflow-tools" --verbose --verify-install-action-versions
 
   # Terminal status gate (issue #156): GitHub reports jobs killed by
   # timeout-minutes as cancelled. Observe every other job so a timeout on main

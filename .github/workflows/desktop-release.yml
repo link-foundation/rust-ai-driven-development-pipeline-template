@@ -29,8 +29,8 @@ env:
 jobs:
   resolve:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-resolve
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-resolve
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     name: Resolve release
     if: ${{ vars.DESKTOP_RELEASE_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-24.04
@@ -61,24 +61,36 @@ jobs:
           REPO: ${{ github.repository }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
-          sha="$(gh api "repos/$REPO/commits/$TAG" --jq .sha)"
+          sha="$(python3 scripts/github_cli_retry.py api "repos/$REPO/commits/$TAG" --jq .sha)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
 
   javascript-first:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-javascript-first-caller
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-javascript-first-caller
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: resolve
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.resolve.outputs.should_build == 'true') }}
     uses: ./.github/workflows/javascript-first-gate.yml # zizmor: ignore[self-repository]
     with:
       source-sha: ${{ github.event_name == 'pull_request' && github.sha || needs.resolve.outputs.sha }}
 
+  dependency-audit:
+    concurrency:
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-audit
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    needs: [resolve, javascript-first]
+    if: >-
+      needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == needs.resolve.outputs.sha &&
+      github.event_name != 'pull_request' && needs.resolve.outputs.should_build == 'true'
+    uses: ./.github/workflows/dependency-audit.yml # zizmor: ignore[self-repository]
+    with:
+      source-sha: ${{ needs.javascript-first.outputs.tested-sha }}
+
   build:
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-build-${{ matrix.label }}
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-build-${{ matrix.label }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     name: Build ${{ matrix.label }}
     needs: [resolve, javascript-first]
     if: ${{ !cancelled() && needs.javascript-first.result == 'success' && (github.event_name == 'pull_request' || needs.resolve.outputs.should_build == 'true') }}
@@ -176,8 +188,8 @@ jobs:
       cancel-in-progress: false
       queue: max
     name: Publish checksums and provenance
-    needs: [resolve, build]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' && needs.resolve.outputs.should_build == 'true' }}
+    needs: [resolve, build, dependency-audit]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' && needs.dependency-audit.result == 'success' && needs.resolve.outputs.should_build == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -218,6 +230,18 @@ jobs:
             echo "Attestation: verify each asset with gh attestation verify <file> --repo $REPOSITORY"
             echo "Run        : $SERVER_URL/$REPOSITORY/actions/runs/$RUN_ID"
           } > BUILD-PROVENANCE.txt
+      - name: Confirm the release tag still points to the audited revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          AUDITED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          sha="$(python3 scripts/github_cli_retry.py api "repos/$REPO/commits/$TAG" --jq .sha)"
+          if [[ "$sha" != "$AUDITED_SHA" ]]; then
+            echo '::error::Release tag moved after the dependency audit'
+            exit 1
+          fi
       - name: Attest build provenance
         uses: actions/attest@v4
         with:
@@ -245,6 +269,7 @@ jobs:
     needs:
       - javascript-first
       - resolve
+      - dependency-audit
       - build
       - finalize
     if: ${{ !cancelled() }}

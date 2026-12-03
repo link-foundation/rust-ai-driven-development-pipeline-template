@@ -27,8 +27,9 @@ executable (the offline tests use a fake).
 import argparse
 import json
 import os
-import subprocess
 import sys
+
+from github_cli_retry import run_gh
 
 NOT_ACQUIRED = 'was not acquired by Runner'
 MAX_ATTEMPTS = 3
@@ -40,9 +41,7 @@ def trace(message):
 
 
 def gh(*args):
-    command = [os.environ.get('GH_BIN', 'gh'), *args]
-    trace('run: ' + ' '.join(command))
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    result = run_gh(*args, trace=trace)
     if result.returncode:
         raise RuntimeError(f"gh {' '.join(args[:2])} failed: {result.stderr.strip()}")
     return result.stdout
@@ -159,7 +158,13 @@ def main(argv=None):
     parser.add_argument('--max-attempts', type=int, default=MAX_ATTEMPTS)
     parser.add_argument('--dry-run', action='store_true')
     options = parser.parse_args(argv)
-    return command_list(options) if options.command == 'list' else command_rerun(options)
+    if options.command == 'list':
+        return command_list(options)
+    try:
+        return command_rerun(options)
+    except (RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f'Could not decide or rerun hosted-runner jobs: {error}', file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':

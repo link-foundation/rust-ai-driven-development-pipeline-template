@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.." || exit 1
 # Match how CI compiles the rest of the tree, so dead-code and unused-import
 # warnings introduced by the test harness surface here rather than in CI.
 export RUSTFLAGS="${RUSTFLAGS:--Dwarnings}"
+export CARGO_BUILD_WARNINGS=deny
 
 status=0
 failed=()

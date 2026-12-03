@@ -1,0 +1,147 @@
+name: Dependency Audits
+
+on:
+  workflow_call:
+    inputs:
+      source-sha:
+        description: Immutable revision passed by the caller after validation
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+
+jobs:
+  cargo-audit:
+    name: Cargo audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - &prepare-source
+        name: Prepare verified source snapshot
+        env:
+          AUDITED_SHA: ${{ inputs.source-sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/prepare-audit-source.sh
+
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+        with:
+          tool: cargo-audit@0.23.0
+
+      - name: Validate locked dependency graph
+        run: cargo metadata --locked --format-version 1 --manifest-path "$RUNNER_TEMP/audited-source/Cargo.toml" > /dev/null
+
+      - name: Audit committed Cargo.lock files
+        # Unmaintained, unsound and yanked findings must fail the audit.
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/audited-source"
+          locks="$(mktemp)"
+          trap 'rm -f "$locks"' EXIT
+          git -C "$source" ls-files -z -- 'Cargo.lock' '*/Cargo.lock' > "$locks"
+          if [[ ! -s "$locks" ]]; then
+            echo '::error::No tracked Cargo.lock files to audit'
+            exit 1
+          fi
+
+          status=0
+          while IFS= read -r -d '' lock; do
+            if [[ ! -f "$source/$lock" || -L "$source/$lock" ]]; then
+              printf '::error::%q is committed but not checked out\n' "$lock"
+              status=1
+              continue
+            fi
+            printf '::group::Auditing %q\n' "$lock"
+            cargo audit --file "$source/$lock" --deny warnings || status=1
+            echo '::endgroup::'
+          done < "$locks"
+          exit "$status"
+
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Use current npm
+        run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
+      - *prepare-source
+      - name: Audit committed npm lockfiles
+        shell: bash
+        working-directory: ${{ runner.temp }}/audited-source
+        run: |
+          set -euo pipefail
+          locks="$(mktemp)"
+          trap 'rm -f "$locks"' EXIT
+          git ls-files -z -- 'package-lock.json' '*/package-lock.json' > "$locks"
+          if [[ ! -s "$locks" ]]; then
+            echo '::error::No tracked package-lock.json files to audit'
+            exit 1
+          fi
+          status=0
+          while IFS= read -r -d '' lock; do
+            printf '::group::Auditing %q\n' "$lock"
+            if [[ -f "$lock" && ! -L "$lock" ]]; then
+              prefix=.
+              if [[ "$lock" == */* ]]; then prefix="${lock%/*}"; fi
+              npm audit --package-lock-only --ignore-scripts --prefix "$prefix" || status=1
+            else
+              printf '::error::%q is committed but no regular file was checked out\n' "$lock"
+              status=1
+            fi
+            echo '::endgroup::'
+          done < "$locks"
+          exit "$status"
+
+  pip-audit:
+    name: pip audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup-python # zizmor: ignore[self-repository]
+      - name: Install the audit tool using the workflow checkout
+        run: |
+          python3 -m venv "$RUNNER_TEMP/audit-venv"
+          "$RUNNER_TEMP/audit-venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
+      - *prepare-source
+      - name: Audit the committed Python requirements
+        run: |
+          source="$RUNNER_TEMP/audited-source"
+          git -C "$source" ls-files --error-unmatch requirements-dev.txt
+          test -f "$source/requirements-dev.txt"
+          test ! -L "$source/requirements-dev.txt"
+          "$RUNNER_TEMP/audit-venv/bin/pip-audit" --strict --disable-pip --require-hashes -r "$source/requirements-dev.txt"
+
+  audit-status:
+    name: Dependency audit status
+    needs: [cargo-audit, npm-audit, pip-audit]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require each audit to pass
+        env:
+          CARGO_RESULT: ${{ needs.cargo-audit.result }}
+          NPM_RESULT: ${{ needs.npm-audit.result }}
+          PIP_RESULT: ${{ needs.pip-audit.result }}
+        run: |
+          if [[ "$CARGO_RESULT" != success || "$NPM_RESULT" != success || "$PIP_RESULT" != success ]]; then
+            echo "::error::Dependency audits must all pass (Cargo: $CARGO_RESULT, npm: $NPM_RESULT, pip: $PIP_RESULT)"
+            exit 1
+          fi

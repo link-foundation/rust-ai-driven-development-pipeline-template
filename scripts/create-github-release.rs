@@ -8,13 +8,10 @@
 //!
 //! ```cargo
 //! [dependencies]
-//! serde = { version = "1.0.229", features = ["derive"] }
 //! regex = "1.13.1"
 //! serde_json = "1.0.154"
 //! ```
 
-#[cfg(not(test))]
-use serde::Serialize;
 #[cfg(not(test))]
 use std::env;
 #[cfg(not(test))]
@@ -110,12 +107,21 @@ fn get_changelog_for_version(changelog_path: &str, version: &str) -> Result<Stri
     release_content::release_notes(&content, version)
 }
 
-#[cfg_attr(not(test), derive(Serialize))]
 #[derive(Debug, PartialEq, Eq)]
 struct ReleasePayload {
     tag_name: String,
     name: String,
     body: String,
+}
+
+impl ReleasePayload {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "tag_name": self.tag_name,
+            "name": self.name,
+            "body": self.body,
+        })
+    }
 }
 
 fn build_release_payload(
@@ -317,7 +323,7 @@ fn main() {
     let tag = payload.tag_name.clone();
     println!("Creating GitHub release for {} ({})...", tag, payload.name);
 
-    let payload_json = serde_json::to_string(&payload).expect("Failed to serialize payload");
+    let payload_json = payload.json().to_string();
 
     let mut child = Command::new("gh")
         .args([
@@ -448,6 +454,10 @@ mod tests {
             "release notes".to_string(),
         );
 
+        assert_eq!(
+            payload.json(),
+            serde_json::json!({"tag_name": "rust_v0.2.1", "name": "[Rust] 0.2.1", "body": "release notes"})
+        );
         assert_eq!(
             payload,
             ReleasePayload {

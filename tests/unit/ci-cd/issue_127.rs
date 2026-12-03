@@ -54,7 +54,7 @@ fn manifest_merge_publishes_and_verifies_both_platforms() {
     let merge = job_block(&workflow, "docker-merge-manifest");
 
     assert!(merge.contains(
-        "needs: [javascript-first, auto-release, manual-release, docker-publish, release-preflight]"
+        "needs: [javascript-first, auto-release, manual-release, docker-publish, release-preflight, dependency-audit]"
     ));
     assert!(merge.contains("docker buildx imagetools create"));
     assert!(merge.contains("${DOCKERHUB_IMAGE}:latest"));
@@ -75,6 +75,6 @@ fn github_release_does_not_wait_for_docker_publication() {
 
     let publish = job_block(&workflow, "docker-publish");
     assert!(publish.contains(
-        "needs: [release-javascript-first, auto-release, manual-release, release-preflight]"
+        "needs: [release-javascript-first, auto-release, manual-release, release-preflight, dependency-audit]"
     ));
 }

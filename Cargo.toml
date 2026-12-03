@@ -44,6 +44,9 @@ walkdir = "2.5.0"
 
 [lints.rust]
 unsafe_code = "forbid"
+# Some unit tests include rust-script sources whose standalone harness also
+# compiles CLI-only dependencies from the embedded manifest.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("standalone-script"))'] }
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

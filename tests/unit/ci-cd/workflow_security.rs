@@ -122,7 +122,7 @@ fn workflow_run_blocks_do_not_interpolate_untrusted_contexts() {
 }
 
 /// Write-capable jobs share a non-cancelling concurrency group, while superseded
-/// read-only checks are cancelled independently on every ref. The terminal status
+/// read-only checks are cancelled independently on PR synchronize events. The terminal status
 /// gate distinguishes superseded checks from current-run timeouts.
 ///
 /// Regression test for issue #113:
@@ -131,6 +131,9 @@ fn workflow_run_blocks_do_not_interpolate_untrusted_contexts() {
 /// Writers also retain `queue: max` so pending work is preserved.
 #[test]
 fn release_workflow_separates_check_and_write_concurrency() {
+    const CHECK_SCOPE: &str = "${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}";
+    const CHECK_CANCEL: &str = "cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}";
+
     let workflow = release_workflow();
     let workflow_header = workflow.split("\njobs:\n").next().unwrap();
     assert!(
@@ -151,19 +154,18 @@ fn release_workflow_separates_check_and_write_concurrency() {
         "build",
     ] {
         let job = job_block(&workflow, job_name);
-        let expected_group =
-            format!("group: ${{{{ github.workflow }}}}-${{{{ github.ref }}}}-{job_name}");
+        let expected_group = format!("group: ${{{{ github.workflow }}}}-{CHECK_SCOPE}-{job_name}");
         assert!(
-            job.contains(&expected_group) && job.contains("cancel-in-progress: true"),
-            "read-only job {job_name} should cancel superseded instances on every ref"
+            job.contains(&expected_group) && job.contains(CHECK_CANCEL),
+            "read-only job {job_name} should replace only PR synchronize runs"
         );
     }
 
     let test = job_block(&workflow, "test");
     assert!(
-        test.contains("group: ${{ github.workflow }}-${{ github.ref }}-test-${{ matrix.os }}")
-            && test.contains("cancel-in-progress: true"),
-        "each test matrix lane should cancel only its own superseded instance on every ref"
+        test.contains(&format!("group: ${{{{ github.workflow }}}}-{CHECK_SCOPE}-test-${{{{ matrix.os }}}}-${{{{ matrix.toolchain }}}}"))
+            && test.contains(CHECK_CANCEL),
+        "each test matrix lane should cancel only its own superseded instance on a PR synchronize event"
     );
 
     let write_concurrency = concat!(
@@ -233,17 +235,21 @@ fn security_workflow_scans_rust_actions_and_pull_request_dependencies() {
 fn security_workflow_audits_the_committed_cargo_lock() {
     let workflow = security_workflow();
     let header = workflow.split("\njobs:\n").next().unwrap();
-    let audit = job_block(&workflow, "cargo-audit");
+    let caller = job_block(&workflow, "dependency-audit");
+    let audits =
+        include_str!("../../../.github/workflows/dependency-audit.yml").replace("\r\n", "\n");
+    let audit = job_block(&audits, "cargo-audit");
+    assert!(caller.contains("uses: ./.github/workflows/dependency-audit.yml"));
 
     assert!(header.contains("push:\n    branches: [main]"));
     assert!(header.contains("pull_request:"));
     assert!(header.contains("schedule:"));
     assert!(audit.contains("name: Cargo audit"));
     assert!(audit.contains("timeout-minutes: 10"));
-    assert!(audit.contains("uses: actions/checkout@v7"));
+    assert!(audit.contains("uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"));
     assert!(audit.contains("tool: cargo-audit@0.23.0"));
     assert!(
-        audit.contains("cargo audit --file \"./$lock\" --deny warnings"),
+        audit.contains("cargo audit --file \"$source/$lock\" --deny warnings"),
         "`unmaintained`, `unsound` and `yanked` findings are warnings that do \
          not move cargo-audit's exit status; without --deny warnings a yanked \
          release ships with a green audit (issue #164)"
@@ -273,7 +279,7 @@ fn links_workflow_checks_documentation_with_archive_fallback() {
 
     let link_checker = job_block(&workflow, "link-checker");
     assert!(link_checker.contains("timeout-minutes: 10"));
-    assert!(link_checker.contains("cancel-in-progress: true"));
+    assert!(link_checker.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}"));
     assert!(link_checker.contains("uses: lycheeverse/lychee-action@v2"));
     assert!(link_checker.contains("node --test scripts/check-web-archive.test.mjs"));
     assert!(link_checker.contains("node --test scripts/recheck-broken-links.test.mjs"));
