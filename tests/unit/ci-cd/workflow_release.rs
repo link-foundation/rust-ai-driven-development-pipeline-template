@@ -231,66 +231,62 @@ fn release_workflow_jobs_have_explicit_timeouts() {
 }
 
 #[test]
-fn cargo_cache_keys_are_scoped_by_job() {
+fn cargo_cache_paths_match_and_exclude_compiler_outputs() {
     let workflow = release_workflow();
-
-    for (job_name, expected_key) in [
-        (
-            "lint",
-            "key: ${{ runner.os }}-cargo-lint-${{ hashFiles('**/Cargo.lock') }}",
-        ),
-        (
-            "coverage",
-            "key: ${{ runner.os }}-cargo-coverage-${{ hashFiles('**/Cargo.lock') }}",
-        ),
-        (
-            "build",
-            "key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}",
-        ),
+    let dependencies =
+        "path: |\n            ~/.cargo/registry\n            ~/.cargo/git\n          key:";
+    for (name, scope, saves) in [
+        ("fresh-merge", "lint-deps", false),
+        ("lint", "lint-deps", true),
+        ("test", "test-deps-${{ matrix.toolchain }}", true),
+        ("script-tests", "script-tests", true),
+        ("coverage", "coverage-deps", true),
+        ("build", "build-deps", true),
     ] {
-        let job = job_block(&workflow, job_name);
+        let job = job_block(&workflow, name);
+        let restore = step_block(job, "Cache cargo registry");
+        assert!(restore.contains(dependencies), "{name} restore paths");
         assert!(
-            job.contains(expected_key),
-            "{job_name} should use a job-scoped cargo cache key"
+            restore.contains(&format!(
+                "key: ${{{{ runner.os }}}}-cargo-{scope}-${{{{ hashFiles('**/Cargo.lock') }}}}"
+            )),
+            "{name} restore key"
         );
+        assert!(
+            restore.contains(&format!("${{{{ runner.os }}}}-cargo-{scope}-\n")),
+            "{name} fallback key"
+        );
+        assert_eq!(job.matches("uses: actions/cache/restore@").count(), 1);
+        assert_eq!(
+            job.matches("uses: actions/cache/save@").count(),
+            usize::from(saves)
+        );
+        if saves {
+            let save = step_block(job, "Save cache after successful main push");
+            assert!(save.contains(dependencies), "{name} save paths");
+            assert!(save.contains("key: ${{ steps.cache-1.outputs.cache-primary-key }}"));
+            assert!(
+                save.contains("github.event_name == 'push' && github.ref == 'refs/heads/main'")
+            );
+        }
     }
-
-    let test = job_block(&workflow, "test");
-    assert!(
-        test.contains(
-            "key: ${{ runner.os }}-cargo-test-registry-${{ hashFiles('**/Cargo.lock') }}"
-        ),
-        "Windows test cache should use a test registry key"
-    );
-    assert!(
-        test.contains("key: ${{ runner.os }}-cargo-test-${{ matrix.toolchain }}-${{ hashFiles('**/Cargo.lock') }}"),
-        "Unix test cache should use a test target key"
-    );
-    assert!(
-        !workflow.contains("key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}"),
-        "jobs should not share the old generic cargo cache key"
-    );
 }
 
 #[test]
-fn windows_test_cache_does_not_archive_target_directory() {
+fn both_release_writers_pass_the_validated_source_receipt() {
     let workflow = release_workflow();
-    let test = job_block(&workflow, "test");
-
-    let windows_cache = step_block(test, "Cache cargo registry on Windows");
-    assert!(windows_cache.contains("if: runner.os == 'Windows'"));
-    assert!(windows_cache.contains("~/.cargo/registry"));
-    assert!(windows_cache.contains("~/.cargo/git"));
-    assert!(
-        !windows_cache.contains("\n            target\n"),
-        "Windows should not archive the large target directory during post-job cleanup"
-    );
-
-    let unix_cache = step_block(test, "Cache cargo registry and target on Unix");
-    assert!(unix_cache.contains("if: runner.os != 'Windows'"));
-    assert!(unix_cache.contains("~/.cargo/registry"));
-    assert!(unix_cache.contains("~/.cargo/git"));
-    assert!(unix_cache.contains("\n            target\n"));
+    for (name, step) in [
+        ("auto-release", "Collect changelog and bump version"),
+        ("manual-release", "Version and commit"),
+    ] {
+        let version = step_block(job_block(&workflow, name), step);
+        assert!(version.contains("rust-script scripts/version-and-commit.rs"));
+        assert!(
+            version
+                .contains("RELEASE_TESTED_SHA: ${{ needs.javascript-first.outputs.tested-sha }}"),
+            "{name} must pass the validated SHA to the release writer"
+        );
+    }
 }
 
 #[test]

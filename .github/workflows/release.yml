@@ -359,6 +359,8 @@ jobs:
           toolchain: 1.100.0
           components: rustfmt, clippy
 
+      # Keep dependency downloads separate from compiler outputs. Whole target
+      # archives can exhaust the runner filesystem during compression.
       - name: Cache cargo registry
         id: cache-1
         uses: actions/cache/restore@v6
@@ -366,10 +368,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-lint-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-lint-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-lint-
+            ${{ runner.os }}-cargo-lint-deps-
 
       - name: Simulate fresh merge with base branch
         env:
@@ -522,10 +523,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-lint-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-lint-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-lint-
+            ${{ runner.os }}-cargo-lint-deps-
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -576,7 +576,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
           key: ${{ steps.cache-1.outputs.cache-primary-key }}
 
   # === TEST ===
@@ -639,30 +638,16 @@ jobs:
             fi
           done
 
-      - name: Cache cargo registry on Windows
-        if: runner.os == 'Windows'
+      - name: Cache cargo registry
         id: cache-1
         uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-test-registry-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-test-deps-${{ matrix.toolchain }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-test-registry-
-
-      - name: Cache cargo registry and target on Unix
-        if: runner.os != 'Windows'
-        id: cache-2
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-test-${{ matrix.toolchain }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-${{ matrix.toolchain }}-
+            ${{ runner.os }}-cargo-test-deps-${{ matrix.toolchain }}-
 
       # cargo test includes doc tests with the same feature set.
       - name: Run tests
@@ -674,23 +659,13 @@ jobs:
           cargo test --all-features --verbose
 
       - name: Save cache after successful main push
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-1.outputs.cache-hit != 'true' && (runner.os == 'Windows')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-1.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ steps.cache-1.outputs.cache-primary-key }}
-
-      - name: Save cache after successful main push
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-2.outputs.cache-hit != 'true' && (runner.os != 'Windows')
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ steps.cache-2.outputs.cache-primary-key }}
 
   # === RELEASE SCRIPT TESTS ===
   # `cargo test` only builds the library crate, so the inline `#[cfg(test)]`
@@ -818,10 +793,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-coverage-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-coverage-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-coverage-
+            ${{ runner.os }}-cargo-coverage-deps-
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
@@ -857,7 +831,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
           key: ${{ steps.cache-1.outputs.cache-primary-key }}
 
   # === BUILD ===
@@ -894,10 +867,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-build-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-build-
+            ${{ runner.os }}-cargo-build-deps-
 
       - name: Build release
         run: cargo build --release --verbose
@@ -915,7 +887,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
           key: ${{ steps.cache-1.outputs.cache-primary-key }}
 
   # === AUTO RELEASE ===
@@ -1017,6 +988,7 @@ jobs:
         id: version
         if: steps.check.outputs.should_release == 'true' && steps.check.outputs.skip_bump != 'true'
         env:
+          RELEASE_TESTED_SHA: ${{ needs.javascript-first.outputs.tested-sha }}
           BUMP_TYPE: ${{ steps.bump_type.outputs.bump_type }}
         run: |
           rust-script scripts/version-and-commit.rs \
@@ -1219,6 +1191,7 @@ jobs:
       - name: Version and commit
         id: version
         env:
+          RELEASE_TESTED_SHA: ${{ needs.javascript-first.outputs.tested-sha }}
           BUMP_TYPE: ${{ github.event.inputs.bump_type }}
           DESCRIPTION: ${{ github.event.inputs.description }}
         run: rust-script scripts/version-and-commit.rs --bump-type "$BUMP_TYPE" --description "$DESCRIPTION"

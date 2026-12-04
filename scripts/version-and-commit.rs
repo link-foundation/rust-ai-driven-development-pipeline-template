@@ -122,52 +122,153 @@ fn exec_check(command: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-/// Not every failed `git push` is a lost race (issue #162). A repository
-/// ruleset rejection arrives shaped like a non-fast-forward, and rebasing
-/// against a policy refusal three times burns the job's budget before dying
-/// with a misleading "conflict" error, so the failure is classified first.
-const REPOSITORY_RULE_PATTERNS: &[&str] = &[
-    "gh006",
-    "gh013",
-    "repository rule violations",
-    "changes must be made through a pull request",
-    "protected branch",
-    "push declined",
-];
-
-const NON_FAST_FORWARD_PATTERNS: &[&str] = &[
-    "[rejected]",
-    "non-fast-forward",
-    "fetch first",
-    "updates were rejected",
-];
-
-#[derive(Debug, PartialEq, Eq)]
-enum PushFailure {
-    /// A repository ruleset refuses the push; retrying cannot fix policy.
-    RepositoryRules,
-    /// The remote branch moved; rebase onto it and try again.
-    LostRace,
-    /// Anything else: report the real error instead of masking it.
-    Other,
+// A persistent repository rule may reject either ref in the atomic push.
+fn is_repository_rule_refusal(output: &str) -> bool {
+    let output = output.to_ascii_lowercase();
+    [
+        "gh006",
+        "gh013",
+        "repository rule violations",
+        "changes must be made through a pull request",
+        "protected branch",
+        "protected tag",
+        "push declined",
+        "hook declined",
+    ]
+    .iter()
+    .any(|pattern| output.contains(pattern))
 }
 
-fn classify_push_failure(raw_output: &str) -> PushFailure {
-    let haystack = raw_output.to_lowercase();
-    // Rules first: a ruleset rejection also contains the word "rejected".
-    if REPOSITORY_RULE_PATTERNS
-        .iter()
-        .any(|pattern| haystack.contains(pattern))
-    {
-        return PushFailure::RepositoryRules;
+fn fetch_release_tip(branch_ref: &str) -> Result<String, String> {
+    exec("git", &["fetch", "--no-tags", "origin", branch_ref])?;
+    exec("git", &["rev-parse", "FETCH_HEAD"])
+}
+
+fn git_tree(revision: &str) -> Result<String, String> {
+    exec("git", &["rev-parse", &format!("{revision}^{{tree}}")])
+}
+
+fn verify_synchronized_source(
+    source: &str,
+    candidate: &str,
+    rust_root: &str,
+    has_ci_receipt: bool,
+) -> Result<(), String> {
+    if !has_ci_receipt {
+        return source_guard::verify(source, candidate, rust_root);
     }
-    if NON_FAST_FORWARD_PATTERNS
-        .iter()
-        .any(|pattern| haystack.contains(pattern))
-    {
-        return PushFailure::LostRace;
+    if git_tree(source)? != git_tree(candidate)? {
+        return Err(format!(
+            "origin advanced to {candidate}, whose tree differs from the validated source {source}. Let that revision's own CI release it."
+        ));
     }
-    PushFailure::Other
+    Ok(())
+}
+
+fn push_release(
+    branch_ref: &str,
+    mut remote: String,
+    validated_source: &str,
+    rust_root: &str,
+    has_ci_receipt: bool,
+    tag: (&str, &str),
+) -> Result<(), String> {
+    let (tag_name, tag_msg) = tag;
+    let tag_ref = format!("refs/tags/{tag_name}");
+    let tag_spec = format!("{tag_ref}:{tag_ref}");
+    for attempt in 1..=3 {
+        let commit = exec("git", &["rev-parse", "HEAD"])?;
+        // A lease binds the transaction to the fetched tip. Prove this is also
+        // a fast-forward so the writer cannot overwrite history.
+        exec("git", &["merge-base", "--is-ancestor", &remote, &commit])?;
+        exec(
+            "git",
+            &["tag", "-a", "-m", tag_msg, "--", tag_name, &commit],
+        )?;
+        let tag_object = exec("git", &["rev-parse", &tag_ref])?;
+        let branch_spec = format!("{commit}:{branch_ref}");
+        let lease = format!("--force-with-lease={branch_ref}:{remote}");
+        let error = match exec(
+            "git",
+            &[
+                "push",
+                "--atomic",
+                "--no-follow-tags",
+                &lease,
+                "origin",
+                &branch_spec,
+                &tag_spec,
+            ],
+        ) {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
+
+        // Read both refs to distinguish a lost acknowledgment, an unrelated
+        // tag or rule refusal, and a branch that actually moved.
+        let refs = exec("git", &["ls-remote", "--refs", "origin", branch_ref, &tag_ref])
+            .map_err(|inspect| format!("Atomic release push failed and its outcome could not be verified. Retained local tag {tag_name}.\n{error}\n{inspect}"))?;
+        let remote_oid = |reference| {
+            refs.lines().find_map(|line| {
+                let (oid, name) = line.split_once('\t')?;
+                (name == reference).then_some(oid)
+            })
+        };
+        let observed_tip = remote_oid(branch_ref);
+        let observed_tag = remote_oid(&tag_ref);
+        if observed_tip == Some(commit.as_str()) && observed_tag == Some(tag_object.as_str()) {
+            return Ok(());
+        }
+        exec("git", &["update-ref", "-d", &tag_ref, &tag_object])?;
+
+        if is_repository_rule_refusal(&error) {
+            return Err(format!(
+                "Push declined by repository rules for {branch_ref} or {tag_ref}. Release through a pull request or authorize the release bot in the applicable ruleset.\n{error}"
+            ));
+        }
+        if observed_tip == Some(remote.as_str()) || observed_tip.is_none() || observed_tag.is_some()
+        {
+            return Err(format!(
+                "Atomic release push failed for {branch_ref} and {tag_ref}.\n{error}"
+            ));
+        }
+
+        let next_tip = fetch_release_tip(branch_ref)?;
+        verify_synchronized_source(validated_source, &next_tip, rust_root, has_ci_receipt)?;
+        if attempt == 3 {
+            return Err(format!(
+                "Remote branch kept advancing during release of validated source {validated_source}. Let the latest revision's CI release it.\n{error}"
+            ));
+        }
+        eprintln!(
+            "Remote branch advanced during atomic push (attempt {attempt}/3). Rebasing onto the verified release base {next_tip}."
+        );
+        if let Err(error) = exec(
+            "git",
+            &[
+                "rebase",
+                "--reapply-cherry-picks",
+                "--onto",
+                &next_tip,
+                &remote,
+            ],
+        ) {
+            let _ = exec("git", &["rebase", "--abort"]);
+            return Err(format!("Guarded release synchronization failed: {error}"));
+        }
+        if has_ci_receipt {
+            if git_tree(&commit)? != git_tree("HEAD")? {
+                return Err(
+                    "Rebasing changed the generated release tree. Refusing to publish it."
+                        .to_string(),
+                );
+            }
+        } else {
+            source_guard::verify(validated_source, "HEAD", rust_root)?;
+        }
+        remote = next_tip;
+    }
+    unreachable!("all attempts publish or return an error")
 }
 
 struct Version {
@@ -527,63 +628,54 @@ fn main() -> std::io::Result<()> {
         ],
     );
 
-    // Sync with the latest remote state BEFORE touching any files.
-    //
-    // This must happen while the working tree is clean: `git rebase` refuses to
-    // run with a dirty index ("cannot rebase: Your index contains uncommitted
-    // changes"). Rebasing after staging the version bump is what previously
-    // broke the release job. Rebasing first also means the version bump is
-    // computed from the most recent state of the branch (matches the JS
-    // version-and-commit.mjs ordering).
-    let current_branch =
-        exec("git", &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|_| "main".to_string());
-    if let Err(e) = exec("git", &["fetch", "origin", &current_branch]) {
+    // Bind workflow writers to the receipt supplied by their validated CI run.
+    // Standalone callers without a receipt retain guarded metadata-only sync.
+    let tested_sha = env::var("RELEASE_TESTED_SHA").ok();
+    if let Some(tested_sha) = tested_sha.as_ref().filter(|sha| *sha != &validated_source) {
+        eprintln!(
+            "::error::Release HEAD {validated_source} does not match the validated source {tested_sha}"
+        );
+        exit(1);
+    }
+    let has_ci_receipt = tested_sha.is_some();
+    let branch_ref = exec("git", &["symbolic-ref", "HEAD"]).unwrap_or_else(|e| {
+        eprintln!("::error::The release requires an attached branch: {e}");
+        exit(1);
+    });
+    let remote = fetch_release_tip(&branch_ref).unwrap_or_else(|e| {
         eprintln!("::error::Could not synchronize validated source: {e}");
         exit(1);
-    } else {
-        // Count the commits origin/<branch> has that HEAD does not. Being merely
-        // ahead of the remote is not being behind, and needs no rebase.
-        let behind: u32 = exec(
-            "git",
-            &[
-                "rev-list",
-                "--count",
-                &format!("HEAD..origin/{}", current_branch),
-            ],
-        )
+    });
+    verify_synchronized_source(&validated_source, &remote, &rust_root, has_ci_receipt)
+        .unwrap_or_else(|e| {
+            eprintln!("::error::{e}");
+            exit(1);
+        });
+
+    // Count remote-only commits before staging. A local branch that is merely
+    // ahead needs no rebase, but a workflow receipt must still match its tree.
+    let behind = exec("git", &["rev-list", "--count", &format!("HEAD..{remote}")])
         .and_then(|out| {
-            out.parse()
+            out.parse::<u32>()
                 .map_err(|e| format!("Invalid behind count: {e}"))
         })
         .unwrap_or_else(|e| {
             eprintln!("::error::Could not inspect validated source: {e}");
             exit(1);
         });
-        if behind > 0 {
-            println!(
-                "Local branch is behind origin/{} by {} commit(s), rebasing...",
-                current_branch, behind
-            );
-            let remote = exec("git", &["rev-parse", "FETCH_HEAD"]).unwrap_or_else(|e| {
-                eprintln!("::error::Could not resolve validated source candidate: {e}");
-                exit(1);
-            });
-            source_guard::verify(&validated_source, &remote, &rust_root).unwrap_or_else(|e| {
-                eprintln!("::error::{e}");
-                exit(1);
-            });
-            if let Err(e) = exec("git", &["rebase", &remote]) {
-                eprintln!("Error rebasing onto origin/{}: {}", current_branch, e);
-                let _ = exec("git", &["rebase", "--abort"]);
-                exit(1);
-            }
+    if behind > 0 {
+        println!("Local branch is behind origin by {behind} commit(s), rebasing...");
+        if let Err(e) = exec("git", &["rebase", &remote]) {
+            let _ = exec("git", &["rebase", "--abort"]);
+            eprintln!("::error::Error rebasing onto {remote}: {e}");
+            exit(1);
         }
     }
-
-    source_guard::verify(&validated_source, "HEAD", &rust_root).unwrap_or_else(|e| {
-        eprintln!("::error::{e}");
-        exit(1);
-    });
+    verify_synchronized_source(&validated_source, "HEAD", &rust_root, has_ci_receipt)
+        .unwrap_or_else(|e| {
+            eprintln!("::error::{e}");
+            exit(1);
+        });
 
     // Recompute the allowlist after synchronization, including new fragments.
     let release_index = release_index::ReleaseIndex::new(Path::new(&rust_root), &package_manifest)
@@ -738,79 +830,21 @@ fn main() -> std::io::Result<()> {
     }
     println!("Committed version {}", new_version);
 
-    // Push changes with retry -- but only a genuine race is retried (issue
-    // #162): a lost non-fast-forward is fixed by rebasing onto the new remote
-    // tip, while a repository-ruleset refusal or any other failure is reported
-    // as what it is instead of being masked as a merge conflict.
-    let max_push_attempts = 3;
-    for attempt in 1..=max_push_attempts {
-        match exec("git", &["push"]) {
-            Ok(_) => break,
-            Err(push_error) => match classify_push_failure(&push_error) {
-                PushFailure::RepositoryRules => {
-                    eprintln!(
-                        "::error title=Push declined by repository rules::The push to branch '{}' was declined by a repository rule (a GH006/GH013-class rejection, e.g. 'changes must be made through a pull request' or a protected-branch ruleset). Rebasing and retrying cannot change repository policy: release this change through a pull request, or adjust the ruleset so the release bot may push.\n--- git output ---\n{}",
-                        current_branch, push_error
-                    );
-                    exit(1);
-                }
-                PushFailure::Other => {
-                    eprintln!("Error pushing: {}", push_error);
-                    exit(1);
-                }
-                PushFailure::LostRace => {
-                    if attempt < max_push_attempts {
-                        eprintln!(
-                            "Push rejected as non-fast-forward (attempt {}/{}); the remote branch moved. Validating source before rebasing and retrying...",
-                            attempt, max_push_attempts
-                        );
-                        // Never pull here: an implicit fetch could replace the
-                        // inspected remote with an unvalidated revision.
-                        let retry = exec("git", &["fetch", "origin", &current_branch])
-                            .and_then(|_| exec("git", &["rev-parse", "FETCH_HEAD"]))
-                            .and_then(|remote| {
-                                source_guard::verify(&validated_source, &remote, &rust_root)?;
-                                exec("git", &["rebase", &remote])?;
-                                source_guard::verify(&validated_source, "HEAD", &rust_root)
-                            });
-                        if let Err(rebase_err) = retry {
-                            eprintln!(
-                                "::error::Guarded release synchronization failed: {rebase_err}"
-                            );
-                            let _ = exec("git", &["rebase", "--abort"]);
-                            exit(1);
-                        }
-                    } else {
-                        eprintln!(
-                            "Error pushing after {} attempts: {}",
-                            max_push_attempts, push_error
-                        );
-                        exit(1);
-                    }
-                }
-            },
-        }
-    }
-
-    // Create tag only after the release commit is on the remote, so that a
-    // guarded rebase retry above can never leave the tag on an orphaned
-    // pre-rebase commit (see issue #94).
     let tag_name = format!("{}{}", tag_prefix, new_version);
     let tag_msg = match &description {
         Some(desc) => format!("Release {}{}\n\n{}", tag_name, label_suffix, desc),
         None => format!("Release {}{}", tag_name, label_suffix),
     };
 
-    if let Err(e) = exec("git", &["tag", "-a", &tag_name, "-m", &tag_msg]) {
-        eprintln!("Error creating tag: {}", e);
-        exit(1);
-    }
-    println!("Created tag {}", tag_name);
-
-    // Push exactly the release tag: `push --tags` would publish every local
-    // tag, including unrelated ones left behind by other jobs or retries.
-    if let Err(e) = exec("git", &["push", "origin", &tag_name]) {
-        eprintln!("Error pushing tag {}: {}", tag_name, e);
+    if let Err(e) = push_release(
+        &branch_ref,
+        remote,
+        &validated_source,
+        &rust_root,
+        has_ci_receipt,
+        (&tag_name, &tag_msg),
+    ) {
+        eprintln!("::error::{e}");
         exit(1);
     }
     println!("Pushed changes and tag {}", tag_name);

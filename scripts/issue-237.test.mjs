@@ -41,7 +41,7 @@ test('only a link verdict can recover; runtime/config errors always fail closed'
   assert.doesNotThrow(() => validateLycheeReport(report([], []), '0'));
 });
 
-test('active workflows restore caches, save only on main push misses, and restrict Docker exports', () => {
+test('active workflows cache Cargo dependencies, save only on main push misses, and restrict Docker exports', () => {
   let restores = 0;
   let saves = 0;
   for (const name of readdirSync('.github/workflows').filter((name) => /\.ya?ml$/.test(name))) {
@@ -50,6 +50,9 @@ test('active workflows restore caches, save only on main push misses, and restri
     for (const job of text.split(/(?=^  [a-z][a-z0-9-]*:\s*$)/m)) {
       for (const step of job.split(/(?=^      - )/m)) {
         if (step.includes('uses: actions/cache/restore@')) restores++;
+        if (name === 'release.yml' && /uses: actions\/cache\/(restore|save)@/.test(step)) {
+          assert.match(step, /path: \|\n +~\/\.cargo\/registry\n +~\/\.cargo\/git\n +key:/);
+        }
         if (step.includes('uses: actions/cache/save@')) {
           saves++;
           assert.match(step, /if: github.event_name == 'push' && github.ref == 'refs\/heads\/main' && steps\.(cache-\d+)\.outputs.cache-hit != 'true'/);
@@ -67,8 +70,8 @@ test('active workflows restore caches, save only on main push misses, and restri
       assert.match(line, /github.event_name == 'push' && github.ref == 'refs\/heads\/main'.*\|\| ''/);
     }
   }
-  assert.equal(restores, 8);
-  assert.equal(saves, 7);
+  assert.equal(restores, 7);
+  assert.equal(saves, 6);
   const links = readFileSync('.github/workflows/links.yml', 'utf8');
   assert.match(links, /schedule:\n    - cron: '41 5 \* \* 1'/);
   assert.doesNotMatch(links, /^\s*(?:key|restore-keys):.*github\.run_id/m);
