@@ -5,10 +5,10 @@
 //! and outputs the results for use in GitHub Actions workflow conditions.
 //!
 //! Key behavior:
-//! - For PRs: compares the entire synthetic merge unless a successful run
-//!   already validated the previous head against the same base.
-//! - For pushes: compares against the last successful ancestor, or checks the
-//!   full tree when no validated revision is available.
+//! - For PRs: compares the entire synthetic merge unless the latest run for
+//!   the previous head and base actually passed all code jobs.
+//! - For pushes: compares against a verified ancestor, or checks the full
+//!   tree when no validated revision is available.
 //! - Outside Actions: compares against the first parent
 //! - Excludes certain folders and file types from "code changes" detection
 //!
@@ -116,7 +116,7 @@ fn is_ancestor(repo: &Path, ancestor: &str, head: &str) -> bool {
         .is_ok()
 }
 
-fn successful_runs(repo: &Path, event: &str, filter: &str) -> Option<Vec<Value>> {
+fn workflow_runs(repo: &Path, event: &str, filter: &str) -> Option<Vec<Value>> {
     let repository = env::var("GITHUB_REPOSITORY").ok()?;
     let reference = env::var("GITHUB_WORKFLOW_REF").ok()?;
     let path = reference
@@ -126,42 +126,71 @@ fn successful_runs(repo: &Path, event: &str, filter: &str) -> Option<Vec<Value>>
     if !workflow.ends_with(".yml") && !workflow.ends_with(".yaml") {
         return None;
     }
-    let endpoint = format!("repos/{repository}/actions/workflows/{workflow}/runs");
-    let script = Path::new(file!()).parent()?.join("github_cli_retry.py");
+    let script = Path::new(file!()).parent()?.join("workflow_receipts.py");
     let response = exec_in(
         "python3",
         &[
             script.to_str()?,
-            "api",
-            "--method",
-            "GET",
-            &endpoint,
-            "-f",
-            &format!("event={event}"),
-            "-f",
-            "status=success",
-            "-f",
-            "per_page=100",
-            "-f",
+            "runs",
+            &repository,
+            workflow,
+            event,
             filter,
         ],
         Some(repo),
     );
-    let payload: Value = match response {
-        Ok(body) => serde_json::from_str(&body).ok()?,
+    match response {
+        Ok(body) => serde_json::from_str(&body).ok(),
         Err(error) => {
             eprintln!("Could not verify prior CI results: {error}");
-            return None;
+            None
         }
+    }
+}
+
+fn code_receipt(repo: &Path, run: &Value, event: &str) -> bool {
+    let Some((id, attempt)) = run["id"].as_u64().zip(run["run_attempt"].as_u64()) else {
+        return false;
     };
-    Some(
-        payload["workflow_runs"]
-            .as_array()?
-            .iter()
-            .filter(|run| run["event"] == event && run["conclusion"] == "success")
-            .cloned()
-            .collect(),
-    )
+    let Ok(repository) = env::var("GITHUB_REPOSITORY") else {
+        return false;
+    };
+    let script = Path::new(file!()).with_file_name("workflow_receipts.py");
+    let Some(script) = script.to_str() else {
+        return false;
+    };
+    // These are the rendered names from release.yml, including every test
+    // matrix member. A renamed or missing job forces the wider comparison.
+    let id = id.to_string();
+    let attempt = attempt.to_string();
+    let mut args = vec![
+        script,
+        "jobs",
+        &repository,
+        &id,
+        &attempt,
+        "javascript-first / javascript-first",
+        "Detect Changes",
+        "Cargo.lock Guard",
+        "Lint and Format Check",
+        "Release Script Tests",
+        "Test (ubuntu-24.04, Rust 1.100.0)",
+        "Test (ubuntu-24.04, Rust 1.85.0)",
+        "Test (macos-26, Rust 1.100.0)",
+        "Test (windows-2025, Rust 1.100.0)",
+        "Code Coverage",
+        "Docker Image Build Check",
+        "Build Package",
+        "Pipeline Status",
+    ];
+    if event == "pull_request" {
+        args.extend(["Changelog Fragment Check", "Fresh Merge Simulation"]);
+    }
+    exec_in("python3", &args, Some(repo)).is_ok()
+}
+
+fn completed_successfully(run: &Value) -> bool {
+    run["status"] == "completed" && run["conclusion"] == "success"
 }
 
 fn green_pr_base(
@@ -169,31 +198,43 @@ fn green_pr_base(
     event: &Value,
     parents: &[String],
     runs: impl FnOnce(&str, &str) -> Option<Vec<Value>>,
+    receipt: impl FnOnce(&Value, &str) -> bool,
 ) -> Option<String> {
     let [base, head] = parents else { return None };
     let before = event["before"].as_str()?;
     let number = event["number"].as_u64()?;
+    let pr = &event["pull_request"];
+    let head_ref = pr["head"]["ref"].as_str()?;
+    let base_ref = pr["base"]["ref"].as_str()?;
+    let head_repo = pr["head"]["repo"]["id"].as_u64()?;
+    let base_repo = pr["base"]["repo"]["id"].as_u64()?;
     if event["action"] != "synchronize"
         || event["after"] != head.as_str()
-        || event["pull_request"]["base"]["sha"] != base.as_str()
+        || pr["base"]["sha"] != base.as_str()
+        || pr["head"]["sha"] != head.as_str()
         || before == head
         || !is_ancestor(repo, before, head)
     {
         return None;
     }
-    runs("pull_request", &format!("head_sha={before}"))?
-        .iter()
-        .any(|run| {
-            run["head_sha"] == before
-                && run["pull_requests"].as_array().is_some_and(|prs| {
-                    prs.iter().any(|pr| {
-                        pr["number"] == number
-                            && pr["base"]["sha"] == base.as_str()
-                            && pr["head"]["sha"] == before
-                    })
-                })
-        })
-        .then(|| before.to_string())
+    let runs = runs("pull_request", &format!("head_sha={before}"))?;
+    let run = runs.first()?;
+    let [pr] = run["pull_requests"].as_array()?.as_slice() else {
+        return None;
+    };
+    (run["event"] == "pull_request"
+        && run["head_sha"] == before
+        && run["head_branch"] == head_ref
+        && completed_successfully(run)
+        && pr["number"] == number
+        && pr["base"]["sha"] == base.as_str()
+        && pr["head"]["sha"] == before
+        && pr["base"]["ref"] == base_ref
+        && pr["head"]["ref"] == head_ref
+        && pr["base"]["repo"]["id"] == base_repo
+        && pr["head"]["repo"]["id"] == head_repo
+        && receipt(run, "pull_request"))
+    .then(|| before.to_string())
 }
 
 fn green_push_base(
@@ -201,29 +242,37 @@ fn green_push_base(
     event: &Value,
     head: &str,
     runs: impl Fn(&str, &str) -> Option<Vec<Value>>,
+    receipt: impl Fn(&Value, &str) -> bool,
 ) -> Option<String> {
     let branch = event["ref"].as_str()?.strip_prefix("refs/heads/")?;
     if event["after"] != head {
         return None;
     }
-    if let Some(before) = event["before"].as_str() {
-        if before != head
-            && is_ancestor(repo, before, head)
-            && runs("push", &format!("head_sha={before}")).is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|run| run["head_sha"] == before && run["head_branch"] == branch)
-            })
-        {
+    let in_branch = |run: &Value| run["event"] == "push" && run["head_branch"] == branch;
+    let is_green = |run: &Value| completed_successfully(run) && receipt(run, "push");
+    let before = event["before"].as_str()?;
+    if before != head && is_ancestor(repo, before, head) {
+        if runs("push", &format!("head_sha={before}")).is_some_and(|items| {
+            items
+                .first()
+                .is_some_and(|run| run["head_sha"] == before && in_branch(run) && is_green(run))
+        }) {
             return Some(before.to_string());
         }
     }
-    runs("push", &format!("branch={branch}"))?
+    let mut seen = std::collections::HashSet::new();
+    // Only the latest run per head can supply a receipt. A rejected head
+    // remains inside the cumulative range if an older ancestor is verified.
+    let items = runs("push", &format!("branch={branch}"))?;
+    items
         .iter()
-        .filter(|run| run["head_branch"] == branch)
-        .filter_map(|run| run["head_sha"].as_str())
-        .find(|sha| *sha != head && is_ancestor(repo, sha, head))
-        .map(String::from)
+        .filter(|run| in_branch(run))
+        .filter_map(|run| Some((run, run["head_sha"].as_str()?)))
+        .filter(|(_, sha)| {
+            seen.insert(*sha) && *sha != head && *sha != before && is_ancestor(repo, sha, head)
+        })
+        .take(5)
+        .find_map(|(run, sha)| is_green(run).then(|| sha.to_string()))
 }
 
 fn get_changed_files_in_repo(
@@ -239,18 +288,26 @@ fn get_changed_files_in_repo(
     let parents = commit_parents(repo, "HEAD")?;
     let (base, end) = match (event_name, event) {
         ("pull_request", Some(payload)) => {
-            match green_pr_base(repo, payload, &parents, |kind, filter| {
-                successful_runs(repo, kind, filter)
-            }) {
+            match green_pr_base(
+                repo,
+                payload,
+                &parents,
+                |kind, filter| workflow_runs(repo, kind, filter),
+                |run, event| code_receipt(repo, run, event),
+            ) {
                 Some(base) => (Some(base), parents[1].as_str()),
                 None if parents.len() == 2 => (parents.first().cloned(), head.trim()),
                 None => (None, head.trim()),
             }
         }
         ("push", Some(payload)) => (
-            green_push_base(repo, payload, head.trim(), |kind, filter| {
-                successful_runs(repo, kind, filter)
-            }),
+            green_push_base(
+                repo,
+                payload,
+                head.trim(),
+                |kind, filter| workflow_runs(repo, kind, filter),
+                |run, event| code_receipt(repo, run, event),
+            ),
             head.trim(),
         ),
         _ => (parents.first().cloned(), head.trim()),
@@ -771,18 +828,30 @@ mod tests {
             .to_string();
         let event = serde_json::json!({
             "action": "synchronize", "number": 17, "before": before, "after": after,
-            "pull_request": {"base": {"sha": base}}
+            "pull_request": {
+                "base": {"sha": base, "ref": "main", "repo": {"id": 1}},
+                "head": {"sha": after, "ref": "feature", "repo": {"id": 1}}
+            }
         });
         let receipt = serde_json::json!({
-            "head_sha": before, "pull_requests": [
-                {"number": 17, "base": {"sha": base}, "head": {"sha": before}}
+            "head_sha": before, "head_branch": "feature", "event": "pull_request",
+            "status": "completed", "conclusion": "success", "id": 4, "run_attempt": 2,
+            "pull_requests": [
+                {"number": 17, "base": {"sha": base, "ref": "main", "repo": {"id": 1}},
+                 "head": {"sha": before, "ref": "feature", "repo": {"id": 1}}}
             ]
         });
-        let verified = green_pr_base(&repo, &event, &parents, |kind, filter| {
-            assert_eq!(kind, "pull_request");
-            assert_eq!(filter, format!("head_sha={before}"));
-            Some(vec![receipt.clone()])
-        });
+        let verified = green_pr_base(
+            &repo,
+            &event,
+            &parents,
+            |kind, filter| {
+                assert_eq!(kind, "pull_request");
+                assert_eq!(filter, format!("head_sha={before}"));
+                Some(vec![receipt.clone()])
+            },
+            |run, _| run["run_attempt"] == 2,
+        );
         assert_eq!(verified.as_deref(), Some(before.as_str()));
         let files = exec_in("git", &["diff", "--name-only", &before, after], Some(&repo)).unwrap();
         assert_eq!(files.trim(), "docs/notes.md");
@@ -793,12 +862,49 @@ mod tests {
             Some(vec![]),
             Some(vec![serde_json::json!({"head_sha": before})]),
         ] {
-            assert_eq!(green_pr_base(&repo, &event, &parents, |_, _| results), None);
+            assert_eq!(
+                green_pr_base(&repo, &event, &parents, |_, _| results, |_, _| true),
+                None
+            );
         }
         let mut wrong_base = receipt.clone();
         wrong_base["pull_requests"][0]["base"]["sha"] = serde_json::json!(after);
         assert_eq!(
-            green_pr_base(&repo, &event, &parents, |_, _| Some(vec![wrong_base])),
+            green_pr_base(
+                &repo,
+                &event,
+                &parents,
+                |_, _| Some(vec![wrong_base]),
+                |_, _| true
+            ),
+            None
+        );
+        for (field, invalid) in [
+            ("status", "queued"),
+            ("conclusion", "failure"),
+            ("head_branch", "wrong"),
+        ] {
+            let mut latest = receipt.clone();
+            latest[field] = serde_json::json!(invalid);
+            assert_eq!(
+                green_pr_base(
+                    &repo,
+                    &event,
+                    &parents,
+                    |_, _| Some(vec![latest, receipt.clone()]),
+                    |_, _| true
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            green_pr_base(
+                &repo,
+                &event,
+                &parents,
+                |_, _| Some(vec![receipt]),
+                |_, _| false
+            ),
             None
         );
         for (field, invalid) in [
@@ -826,19 +932,25 @@ mod tests {
         let event =
             serde_json::json!({"ref": "refs/heads/main", "before": parents[1], "after": head});
         let calls = std::cell::RefCell::new(Vec::new());
-        let anchor = green_push_base(&repo, &event, head, |kind, filter| {
-            assert_eq!(kind, "push");
-            calls.borrow_mut().push(filter.to_string());
-            Some(if filter == "branch=main" {
-                vec![
-                    serde_json::json!({"head_branch": "main", "head_sha": head}),
-                    serde_json::json!({"head_branch": "other", "head_sha": parents[1]}),
-                    serde_json::json!({"head_branch": "main", "head_sha": parents[0]}),
-                ]
-            } else {
-                vec![]
-            })
-        });
+        let anchor = green_push_base(
+            &repo,
+            &event,
+            head,
+            |kind, filter| {
+                assert_eq!(kind, "push");
+                calls.borrow_mut().push(filter.to_string());
+                Some(if filter == "branch=main" {
+                    vec![
+                        serde_json::json!({"event": "push", "head_branch": "main", "head_sha": head}),
+                        serde_json::json!({"event": "push", "head_branch": "other", "head_sha": parents[1]}),
+                        serde_json::json!({"event": "push", "head_branch": "main", "head_sha": parents[0], "status": "completed", "conclusion": "success"}),
+                    ]
+                } else {
+                    vec![]
+                })
+            },
+            |_, _| true,
+        );
         assert_eq!(
             *calls.borrow(),
             [

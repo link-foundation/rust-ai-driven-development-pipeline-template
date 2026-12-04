@@ -209,7 +209,9 @@ fn security_workflow_scans_rust_actions_and_pull_request_dependencies() {
     let codeql = job_block(&workflow, "codeql");
     assert!(codeql.contains("timeout-minutes: 30"));
     assert!(codeql.contains("security-events: write"));
-    assert!(codeql.contains("language: [rust, actions]"));
+    assert!(codeql.contains(
+        r#"language: ${{ fromJSON(needs.detect-changes.outputs.codeql || '["rust","actions"]') }}"#
+    ));
     assert!(codeql.contains("uses: github/codeql-action/init@v4"));
     assert!(codeql.contains("languages: ${{ matrix.language }}"));
     assert!(codeql.contains("build-mode: none"));
@@ -255,8 +257,8 @@ fn security_workflow_audits_the_committed_cargo_lock() {
          release ships with a green audit (issue #164)"
     );
     assert!(
-        !audit.contains("if: github.event_name == 'pull_request'"),
-        "the lockfile audit must also run on pushes and scheduled events"
+        audit.contains("if: inputs.cargo") && caller.contains("github.event_name == 'schedule'"),
+        "the committed lockfile audit must run when selected by a push and on every scheduled event"
     );
 }
 

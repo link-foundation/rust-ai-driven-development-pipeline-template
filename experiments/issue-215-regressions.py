@@ -202,31 +202,62 @@ class PipelineRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             fake = d / 'gh'
-            fake.write_text('#!/usr/bin/env python3\nimport json, os, pathlib, sys\np=pathlib.Path(os.environ["RESPONSES"])\nx=json.loads(p.read_text()); item=x.pop(0) if len(x)>1 else x[0]\np.write_text(json.dumps(x)); print(item[1]); sys.exit(item[0])\n')
+            fake.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+p = pathlib.Path(os.environ["RESPONSES"])
+responses = json.loads(p.read_text())
+status, body, diagnostic = responses.pop(0)
+p.write_text(json.dumps(responses))
+print(body)
+print(diagnostic, file=sys.stderr)
+sys.exit(status)
+''')
             fake.chmod(0o755)
-            scenarios = [('enabled', [[0, '{}']], 0),
-                         ('disabled', [[1, 'gh: Forbidden (HTTP 403)']], 0),
-                         ('enabled', [[1, 'API rate limit exceeded (HTTP 403)'], [0, '{}']], 0),
-                         ('unknown', [[1, 'secondary rate limit (HTTP 403)']], 0),
-                         ('unknown', [[1, 'Bad Gateway (HTTP 502)']], 0),
-                         ('unknown', [[1, 'network error']], 0),
-                         ('unknown', [[1, 'Not Found (HTTP 404)']], 0),
-                         ('disabled', [[1, 'gh: Forbidden (HTTP 403)']], 1),
-                         ('unknown', [[1, 'secondary rate limit (HTTP 403)']], 1)]
-            for state, responses, required in scenarios:
+            ok = [0, '[]', '']
+            changed = [0, json.dumps([{'change_type': 'added', 'manifest': 'Cargo.lock',
+                                       'name': 'mock-package', 'ecosystem': 'rust', 'version': '1.0.0'}]), '']
+            disabled = [1, '{"message":"Dependency graph is not enabled for this repository."}',
+                        'gh: Dependency graph is not enabled for this repository. (HTTP 403)']
+            denied = [1, '{"message":"fixture-private-details"}', 'gh: Forbidden (HTTP 403)']
+            rate_limit = [1, '', 'gh: API rate limit exceeded (HTTP 403)']
+            unavailable = [1, '', 'gh: Service Unavailable (HTTP 503)']
+            scenarios = [
+                ('enabled', [ok], False, 0), ('enabled', [changed], False, 0), ('disabled', [disabled], False, 0),
+                ('disabled', [disabled], True, 1),
+                ('enabled', [rate_limit, unavailable, ok], False, 0),
+                ('unknown', [denied] * 3, False, 1), ('unknown', [denied] * 3, True, 1),
+                ('unknown', [rate_limit] * 3, False, 1), ('unknown', [unavailable] * 3, False, 1),
+                ('unknown', [[1, '', 'gh: Too Many Requests (HTTP 429)']] * 3, False, 1),
+                ('unknown', [[1, '', 'read: connection reset by peer']] * 3, False, 1),
+                ('unknown', [[1, '', 'gh: Not Found (HTTP 404)']] * 3, False, 1),
+                ('unknown', [[0, '{}', '']] * 3, False, 1),
+                ('unknown', [[0, '[{}]', '']] * 3, False, 1),
+            ]
+            for state, responses, required, status in scenarios:
                 with self.subTest(state=state, responses=responses, required=required):
                     (d / 'responses').write_text(json.dumps(responses))
                     out = d / 'output'; out.write_text('')
-                    p = run(['bash', str(SCRIPTS / 'check-dependency-graph.sh'), 'base', 'head',
-                             *(['--require'] if required else [])], env={
+                    command = ['bash', str(SCRIPTS / 'check-dependency-graph.sh'), 'base', 'head',
+                               *(['--require'] if required else [])]
+                    env = {
                         'PATH': str(d)+os.pathsep+os.environ['PATH'], 'RESPONSES': str(d / 'responses'),
                         'REPO': 'owner/repo', 'GITHUB_OUTPUT': str(out),
-                        'DEPENDENCY_GRAPH_RETRY_DELAY_SECONDS': '0'})
-                    self.assertEqual(p.returncode, required, p.stdout)
+                        'DEPENDENCY_GRAPH_ATTEMPTS': '3', 'DEPENDENCY_GRAPH_RETRY_DELAY_SECONDS': '0',
+                        'DEPENDENCY_GRAPH_DEBUG': '0',
+                    }
+                    p = run(command, env=env)
+                    self.assertEqual(p.returncode, status, p.stdout)
                     self.assertIn(f'state={state}', out.read_text())
                     self.assertIn(f'enabled={str(state == "enabled").lower()}', out.read_text())
+                    self.assertEqual(json.loads((d / 'responses').read_text()), [])
+                    self.assertNotIn('fixture-private-details', p.stdout)
                     if state == 'unknown':
                         self.assertNotIn('Enable Dependency graph', p.stdout)
+                    if state == 'disabled' and required:
+                        self.assertIn('::error::Enable Dependency graph at https://github.com/owner/repo/settings/security_analysis',
+                                      p.stdout)
+            (d / 'responses').write_text(json.dumps([denied] * 3))
+            self.assertIn('fixture-private-details', run(command, env={**env, 'DEPENDENCY_GRAPH_DEBUG': '1'}).stdout)
 
 
 if __name__ == '__main__':

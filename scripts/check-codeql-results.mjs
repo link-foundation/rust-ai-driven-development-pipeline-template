@@ -11,21 +11,21 @@ const quote = (value) => JSON.stringify(
   value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? '?')
 );
 
-function reportsIn(directory, problems) {
+function filesIn(directory, extension, kind, problems) {
   let entries;
   try { entries = readdirSync(directory, { withFileTypes: true }); }
   catch (error) {
-    problems.push(`Unreadable SARIF directory: ${quote(directory)}: ${quote(error.message)}`);
+    problems.push(`Unreadable ${kind} directory: ${quote(directory)}: ${quote(error.message)}`);
     return [];
   }
   return entries.flatMap((entry) => {
     const file = path.join(directory, entry.name);
     if (entry.isSymbolicLink()) {
-      problems.push(`Unexpected SARIF symlink: ${quote(file)}`);
+      problems.push(`Unexpected ${kind} symlink: ${quote(file)}`);
       return [];
     }
-    if (entry.isDirectory()) return reportsIn(file, problems);
-    return entry.isFile() && entry.name.endsWith('.sarif') ? [file] : [];
+    if (entry.isDirectory()) return filesIn(file, extension, kind, problems);
+    return entry.isFile() && entry.name.endsWith(extension) ? [file] : [];
   });
 }
 
@@ -62,9 +62,33 @@ function invocationDiagnostics(invocation, context, problems) {
   }
 }
 
-export function checkCodeqlResults(directory) {
+function interpreterDiagnostics(directory, problems) {
+  // CodeQL may emit export errors to the interpreter log without adding
+  // them to SARIF or failing the CLI invocation.
+  const errorLevel = /^\s*(?:\d{4}-\d{2}-\d{2}T\S+\s+)?(?:\[[^\]\r\n]+\]\s*)*\[?(?:ERROR|FATAL|SEVERE)(?:\]|:|\s)/iu;
+  const missingPathNode = /While processing path-problem rule .*got .* node that does not appear in graph:/u;
+  const logs = filesIn(directory, '.log', 'CodeQL interpreter log', problems).sort();
+  if (!logs.length) problems.push(`No CodeQL interpreter logs in ${quote(directory)}`);
+  for (const log of logs) {
+    let text;
+    try { text = readFileSync(log, 'utf8'); }
+    catch (error) {
+      problems.push(`Unreadable CodeQL interpreter log: ${quote(log)}: ${quote(error.message)}`);
+      continue;
+    }
+    if (!text.trim()) problems.push(`Empty CodeQL interpreter log: ${quote(log)}`);
+    for (const [index, line] of text.split(/\r?\n/).entries()) {
+      if (errorLevel.test(line) || missingPathNode.test(line)) {
+        problems.push(`CodeQL interpreter error: ${quote(log)}:${index + 1}: ${quote(line)}`);
+      }
+    }
+  }
+}
+
+export function checkCodeqlResults(directory, interpreterDirectory) {
   const problems = [];
-  const reports = reportsIn(directory, problems).sort();
+  interpreterDiagnostics(interpreterDirectory, problems);
+  const reports = filesIn(directory, '.sarif', 'SARIF', problems).sort();
   if (!reports.length) problems.push(`No SARIF reports in ${quote(directory)}`);
   for (const file of reports) {
     let data;
@@ -105,7 +129,8 @@ export function checkCodeqlResults(directory) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   try {
-    console.log(`CodeQL gate: ${checkCodeqlResults(process.argv[2] ?? 'codeql-results')} report(s), no unresolved findings`);
+    const [reports = 'codeql-results', interpreter = 'codeql-interpreter'] = process.argv.slice(2);
+    console.log(`CodeQL gate: ${checkCodeqlResults(reports, interpreter)} report(s) and interpreter logs passed`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

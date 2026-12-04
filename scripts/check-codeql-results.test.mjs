@@ -9,11 +9,20 @@ const cli = new URL('./check-codeql-results.mjs', import.meta.url);
 const run = (results = []) => ({ tool: { driver: { name: 'CodeQL' } },
   invocations: [{ executionSuccessful: true }], results });
 const sarif = (...runs) => ({ version: '2.1.0', runs });
+const cleanLog = '[INFO] Interpreting CodeQL query results\n';
+
+function logFixture(directory) {
+  const logs = join(directory, 'interpreter');
+  mkdirSync(logs);
+  writeFileSync(join(logs, 'interpret-results.log'), cleanLog);
+  return logs;
+}
 
 test('SARIF gate rejects missing/invalid reports and checks every file/run/severity', () => {
   const dir = mkdtempSync(join(tmpdir(), 'codeql-results-'));
+  const logs = logFixture(dir);
   const check = (expected) => {
-    const result = spawnSync(process.execPath, [cli.pathname, dir], { encoding: 'utf8', timeout: 5000 });
+    const result = spawnSync(process.execPath, [cli.pathname, dir, logs], { encoding: 'utf8', timeout: 5000 });
     assert.equal(result.status === 0, expected, result.stdout + result.stderr);
     return result;
   };
@@ -43,10 +52,11 @@ test('SARIF gate rejects missing/invalid reports and checks every file/run/sever
 
 test('SARIF invocation diagnostics gate extraction even with no findings', { timeout: 20000 }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'codeql-notifications-'));
+  const logs = logFixture(dir);
   try {
     const check = (invocations) => {
       writeFileSync(join(dir, 'analysis.sarif'), JSON.stringify(sarif({ ...run(), invocations })));
-      return spawnSync(process.execPath, [cli.pathname, dir], { encoding: 'utf8', timeout: 5000 });
+      return spawnSync(process.execPath, [cli.pathname, dir, logs], { encoding: 'utf8', timeout: 5000 });
     };
     for (const field of ['toolExecutionNotifications', 'toolConfigurationNotifications']) {
       const diagnostic = { descriptor: { id: 'extract/failure' }, message: { text: 'Extraction failed' },
@@ -77,6 +87,7 @@ test('SARIF invocation diagnostics gate extraction even with no findings', { tim
 
 test('SARIF collects malformed items, diagnostics and findings across files without workflow commands', () => {
   const dir = mkdtempSync(join(tmpdir(), 'codeql-all-problems-'));
+  const logs = logFixture(dir);
   const payload = 'x\n::error title=spoof::fake\r::warning::fake';
   try {
     writeFileSync(join(dir, 'a.sarif'), '{');
@@ -92,11 +103,44 @@ test('SARIF collects malformed items, diagnostics and findings across files with
           region: { startLine: { toString: null } } } }] },
       { ruleId: 'last/finding', message: { text: 'last file' } },
     ]))));
-    const result = spawnSync(process.execPath, [cli.pathname, dir], { encoding: 'utf8', timeout: 5000 });
+    const result = spawnSync(process.execPath, [cli.pathname, dir, logs], { encoding: 'utf8', timeout: 5000 });
     assert.equal(result.status, 1);
     for (const text of ['Invalid SARIF report', 'Malformed SARIF notification:',
       'Malformed SARIF notification array', 'Malformed SARIF result', 'diagnostic', 'last/finding',
       'Missing or unsuccessful', JSON.stringify(payload), JSON.stringify(JSON.stringify({ toString: null }))]) assert.ok(result.stderr.includes(text), text);
+    assert.doesNotMatch(result.stderr, /^::/m);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('clean successful SARIF still requires interpreter evidence without errors', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codeql-interpreter-'));
+  const logs = join(dir, 'interpreter');
+  const check = (expected, diagnostic) => {
+    const result = spawnSync(process.execPath, [cli.pathname, dir, logs], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, expected, result.stdout + result.stderr);
+    if (diagnostic) assert.match(result.stderr, diagnostic);
+    return result;
+  };
+  try {
+    writeFileSync(join(dir, 'actions.sarif'), JSON.stringify(sarif(run())));
+    check(1, /No CodeQL interpreter logs/);
+    mkdirSync(logs);
+    check(1, /No CodeQL interpreter logs/);
+    const file = join(logs, 'database-interpret-results.log');
+    writeFileSync(file, '');
+    check(1, /Empty CodeQL interpreter log/);
+    writeFileSync(file, cleanLog);
+    check(0);
+
+    const exportError = 'ERROR: While processing path-problem rule actions/cache-poisoning/poisonable-step, got end node that does not appear in graph: Run Step.';
+    writeFileSync(join(logs, 'second.log'), [
+      cleanLog.trimEnd(), exportError, '[2026-12-04 15:55:19] [ERROR] CLI export failed.',
+      '2026-12-04T15:55:19Z [error] CLI export failed again.',
+      '::error::an untrusted diagnostic line',
+    ].join('\n'));
+    const result = check(1, /second\.log":2:.*got end node that does not appear in graph: Run Step\./);
+    assert.match(result.stderr, /second\.log":3:.*CLI export failed/);
+    assert.match(result.stderr, /second\.log":4:.*CLI export failed again/);
     assert.doesNotMatch(result.stderr, /^::/m);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
