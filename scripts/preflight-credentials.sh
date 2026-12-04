@@ -9,7 +9,7 @@
 # answers an anonymous pull,push request with 200 and silently narrows the
 # grant to pull. The only form of the check that is not a guess is an
 # attempted write: POST /v2/<repo>/blobs/uploads/ -> 202 opens an upload
-# session, DELETE cancels it, nothing is stored and no tag moves.
+# session. DELETE attempts to cancel it. The probe uploads no blob or tag.
 #
 # PREFLIGHT_MODE:
 #   release -- push to main / manual instant release. A refused credential
@@ -117,6 +117,51 @@ check_crates_io() {
   return 0
 }
 
+cancel_docker_upload() {
+  local upload_url="$1" location="$2" token="$3" url status
+  # Resolve relative Locations exactly as the registry intended, including its
+  # query. Reject ambiguous URLs before curl can attach the bearer token.
+  if [ -z "$location" ]; then
+    printf '  CLEANUP: Docker Hub upload cancellation skipped (missing Location)\n'
+    return
+  fi
+  if ! url=$(python3 - "$upload_url" "$location" 2>/dev/null <<'PYTHON'
+import re, sys
+from urllib.parse import urljoin, urlsplit
+
+base, location = sys.argv[1:]
+if not re.fullmatch(r'[!-~]+', location) or '\\' in location or '#' in location:
+    sys.exit(1)
+
+def origin(url):
+    if url.scheme not in ('http', 'https') or not url.hostname or url.username is not None:
+        sys.exit(1)
+    port = url.port
+    return url.scheme, url.hostname, port if port is not None else (443 if url.scheme == 'https' else 80)
+
+resolved = urljoin(base, location)
+if origin(urlsplit(base)) != origin(urlsplit(resolved)):
+    sys.exit(1)
+print(resolved)
+PYTHON
+  ); then
+    printf '  CLEANUP: Docker Hub upload cancellation skipped (unsafe Location)\n'
+    return
+  fi
+
+  if ! status=$(curl -q -sS --max-time "$CURL_TIMEOUT" --globoff --no-location \
+    -o /dev/null -w '%{http_code}' -X DELETE \
+    -H "Authorization: Bearer $token" -- "$url" 2>/dev/null); then
+    printf '  CLEANUP: Docker Hub upload cancellation unconfirmed (request failed)\n'
+  elif [ "$status" = 204 ]; then
+    printf '  CLEANUP: Docker Hub upload session cancelled (HTTP 204)\n'
+  elif [[ "$status" =~ ^[1-5][0-9][0-9]$ ]]; then
+    printf '  CLEANUP: Docker Hub upload cancellation unconfirmed (HTTP %s)\n' "$status"
+  else
+    printf '  CLEANUP: Docker Hub upload cancellation unconfirmed (no HTTP status)\n'
+  fi
+}
+
 check_docker_hub() {
   local image="${DOCKERHUB_IMAGE:-}"
   local username="${DOCKERHUB_USERNAME:-}"
@@ -148,24 +193,25 @@ check_docker_hub() {
   fi
 
   local headers status location
-  headers=$(curl -sS --max-time "$CURL_TIMEOUT" -D - -o /dev/null \
+  local upload_url="$DOCKER_REGISTRY/v2/${image}/blobs/uploads/"
+  if ! headers=$(curl -q -sS --max-time "$CURL_TIMEOUT" --globoff --no-location -D - -o /dev/null \
     -X POST -H "Authorization: Bearer $registry_token" \
-    "$DOCKER_REGISTRY/v2/${image}/blobs/uploads/" 2>/dev/null)
-  if [ -z "$headers" ]; then
+    -- "$upload_url" 2>/dev/null); then
     unknown 'Docker Hub registry unreachable during the write probe'
     return 0
   fi
-  status=$(printf '%s\n' "$headers" | awk 'NR==1{gsub(/\r/,"");print $2}')
-  location=$(printf '%s\n' "$headers" | awk 'tolower($1)=="location:"{gsub(/\r/,"");print $2; exit}')
+  # Use only the final response, ignoring proxy and informational blocks.
+  status=$(printf '%s\n' "$headers" | awk '/^HTTP\// { status = $2 } END { gsub(/\r/, "", status); if (status ~ /^[1-5][0-9][0-9]$/) print status }')
 
   case "$status" in
     202)
-      # Cancel the opened upload session so nothing is stored.
-      if [ -n "$location" ]; then
-        curl -sS --max-time "$CURL_TIMEOUT" -o /dev/null -X DELETE \
-          -H "Authorization: Bearer $registry_token" "$location" 2>/dev/null || true
-      fi
-      ok "Docker Hub accepted a blob-upload write for ${image} (202; upload session cancelled)"
+      location=$(printf '%s\n' "$headers" | awk '
+        /^HTTP\// { location = ""; count = 0 }
+        tolower($0) ~ /^location:/ { count++; sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); location = $0 }
+        END { if (count == 1) print location }
+      ')
+      ok "Docker Hub accepted a blob-upload write for ${image} (HTTP 202)"
+      cancel_docker_upload "$upload_url" "$location" "$registry_token"
       ;;
     401 | 403)
       bad "Docker Hub refused the write for ${image} (${status}) -- the token cannot push this repository; the login the publishing jobs run would still have succeeded"

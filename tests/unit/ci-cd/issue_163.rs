@@ -82,14 +82,24 @@ while [ $i -lt $# ]; do
   esac
   i=$((i+1))
 done
+if [ "$method" = DELETE ]; then
+  printf '%s\n' "$url" > "$FAKE_DELETE_LOG"
+  printf '%s' "${FAKE_DELETE_STATUS:-204}"
+  exit "${FAKE_DELETE_EXIT:-0}"
+fi
 case "$url" in
   */token?*)
     printf '{"token":"fake-jwt","access":"pull"}\n200\n' ;;
   */blobs/uploads/*)
-    if [ "$method" = DELETE ]; then exit 0; fi
     if [ "$mode" = headers ]; then
-      printf 'HTTP/1.1 %s\r\nLocation: https://registry-1.docker.io/v2/%s/blobs/uploads/session-1\r\n\r\n' \
-        "${FAKE_UPLOAD_STATUS:-202}" "${FAKE_IMAGE:-user/img}"
+      printf 'HTTP/1.1 %s\r\n' "${FAKE_UPLOAD_STATUS:-202}"
+      if [ "${FAKE_LOCATION-unset}" = unset ]; then
+        printf 'Location: https://registry-1.docker.io/v2/%s/blobs/uploads/session-1\r\n' \
+          "${FAKE_IMAGE:-user/img}"
+      elif [ -n "$FAKE_LOCATION" ]; then
+        printf 'Location: %s\r\n' "$FAKE_LOCATION"
+      fi
+      printf '\r\n'
     else
       printf '{}\n%s\n' "${FAKE_UPLOAD_STATUS:-202}"
     fi ;;
@@ -141,6 +151,7 @@ fn run_preflight(workdir: &Path, env: &[(&str, &str)], mode: &str) -> PreflightR
         .arg(script)
         .current_dir(workdir)
         .env("PREFLIGHT_MODE", mode)
+        .env("FAKE_DELETE_LOG", workdir.join("delete.log"))
         .env(
             "NODE_OPTIONS",
             format!("--import={}", fixture.join("fetch-stub.mjs").display()),
@@ -201,6 +212,67 @@ fn a_working_credential_set_passes_in_release_mode() {
         "{out}"
     );
     assert!(out.contains("blob-upload write"), "{out}");
+    assert!(out.contains("upload session cancelled (HTTP 204)"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn docker_cleanup_denial_preserves_the_write_verdict() {
+    let workdir = temp_dir("docker-cleanup-401");
+    let mut env = release_env();
+    let location = "/v2/user/img/blobs/uploads/session-1?_state=private-session-state";
+    env.extend([("FAKE_LOCATION", location), ("FAKE_DELETE_STATUS", "401")]);
+    let run = run_preflight(&workdir, &env, "release");
+    let out = stdout(&run);
+    assert!(run.status.status.success(), "{out}");
+    assert!(out.contains("accepted a blob-upload write for user/img (HTTP 202)"));
+    assert!(out.contains("upload cancellation unconfirmed (HTTP 401)"));
+    assert!(!out.contains("upload session cancelled"));
+    assert!(!out.contains("private-session-state"));
+    assert!(!out.contains("fake-jwt"));
+    assert_eq!(
+        fs::read_to_string(workdir.join("delete.log"))
+            .unwrap()
+            .trim_end(),
+        format!("https://registry-1.docker.io{location}")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn docker_never_sends_cleanup_credentials_to_an_unsafe_location() {
+    for location in [
+        "",
+        "//elsewhere.invalid/v2/user/img/blobs/uploads/session",
+        "https://registry-1.docker.io@elsewhere.invalid/session",
+        "https://user@registry-1.docker.io/session",
+        "http://registry-1.docker.io/session",
+        "https://registry-1.docker.io:444/session",
+        "https://registry-1.docker.io/session with spaces",
+    ] {
+        let workdir = temp_dir("docker-location");
+        let mut env = release_env();
+        env.push(("FAKE_LOCATION", location));
+        let run = run_preflight(&workdir, &env, "release");
+        let out = stdout(&run);
+        assert!(run.status.status.success(), "{out}");
+        assert!(out.contains("upload cancellation skipped"), "{out}");
+        assert!(!out.contains("upload session cancelled"), "{out}");
+        assert!(!workdir.join("delete.log").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn docker_reports_a_cleanup_transport_failure_without_affecting_the_write() {
+    let workdir = temp_dir("docker-cleanup-transport");
+    let mut env = release_env();
+    env.push(("FAKE_DELETE_EXIT", "28"));
+    let run = run_preflight(&workdir, &env, "release");
+    let out = stdout(&run);
+    assert!(run.status.status.success(), "{out}");
+    assert!(out.contains("upload cancellation unconfirmed (request failed)"));
+    assert!(!out.contains("upload session cancelled"));
 }
 
 /// A revoked crates.io token fails the run in release mode -- that is the
@@ -254,6 +326,7 @@ fn a_login_success_with_a_refused_write_is_a_failure() {
     let run = run_preflight(&workdir, &env, "release");
 
     assert!(!run.status.status.success());
+    assert!(!workdir.join("delete.log").exists());
     let out = stdout(&run);
     assert!(
         out.contains("Docker Hub refused the write"),

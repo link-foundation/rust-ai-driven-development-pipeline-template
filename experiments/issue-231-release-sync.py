@@ -52,6 +52,7 @@ class ReleaseSync(unittest.TestCase):
         self.origin, self.work, self.other = [self.root / p for p in ('origin.git', 'release', 'other')]
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
         self.env.pop('RUST_ROOT', None)
+        self.env.pop('RELEASE_TESTED_SHA', None)
         self.env['RUST_LOG'] = 'error'
         self.command(self.root, 'git', 'init', '--bare', '-q', '-b', 'main', str(self.origin))
         self.command(self.root, 'git', 'clone', '-q', str(self.origin), str(self.work))
@@ -81,7 +82,7 @@ class ReleaseSync(unittest.TestCase):
 
     def commit(self, cwd):
         self.git(cwd, 'add', '.')
-        self.git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+        self.git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture')
 
     def advance(self, path, content):
         self.write(self.other, path, content)
@@ -108,7 +109,7 @@ class ReleaseSync(unittest.TestCase):
         shim.write_text("#!/usr/bin/env python3\nimport os, pathlib, subprocess, sys\n"
                         + "marker = pathlib.Path(" + repr(str(marker)) + ")\n"
                         + "commits = " + repr(commits) + "\nindex = int(marker.read_text())\n"
-                        + "if sys.argv[1:] == ['push'] and index < len(commits):\n"
+                        + "if sys.argv[1] == 'push' and (len(sys.argv) == 2 or '--atomic' in sys.argv) and index < len(commits):\n"
                         + "    marker.write_text(str(index + 1))\n"
                         + "    subprocess.run([" + repr(real_git) + ", '-C', " + repr(str(self.other))
                         + ", 'push', '-q', 'origin', commits[index] + ':main'], check=True)\n"
@@ -143,6 +144,61 @@ class ReleaseSync(unittest.TestCase):
         self.git(self.work, 'push', '-q', 'origin', 'main')
         self.git(self.other, 'pull', '-q', '--ff-only')
         self.validated = self.git(self.work, 'rev-parse', 'HEAD')
+
+    def test_tag_rule_rejection_leaves_both_remote_refs_unchanged(self):
+        hook = self.origin / 'hooks' / 'pre-receive'
+        hook.write_text('#!/bin/sh\nwhile read -r old new ref; do\n'
+                        '  case "$ref" in refs/tags/*) exit 1 ;; esac\n'
+                        'done\n')
+        hook.chmod(0o755)
+        self.env['RELEASE_TESTED_SHA'] = self.validated
+        result = self.release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'main'), self.validated)
+        self.assertEqual(self.git(self.origin, 'tag'), '')
+        self.assertEqual(self.git(self.work, 'tag'), '')
+        self.assertIn('Push declined by repository rules', result.stderr)
+
+    def test_release_pushes_only_the_annotated_tag_for_its_branch_commit(self):
+        self.git(self.work, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                 'tag', '-a', 'unrelated', '-m', 'Do not publish')
+        self.git(self.work, 'config', 'push.followTags', 'true')
+        self.env['RELEASE_TESTED_SHA'] = self.validated
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.origin, 'tag'), 'v1.0.1')
+        self.assertEqual(self.git(self.origin, 'cat-file', '-t', 'v1.0.1'), 'tag')
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'v1.0.1^{}'),
+                         self.git(self.origin, 'rev-parse', 'main'))
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'main^'), self.validated)
+
+    def test_workflow_receipt_refuses_a_different_tree_even_for_metadata_only(self):
+        for advance in (self.advance, self.race):
+            with self.subTest(advance=advance.__name__):
+                self.setUp()
+                self.env['RELEASE_TESTED_SHA'] = self.validated
+                advance('package.json',
+                        '{"name":"native-fixture","version":"1.0.1","scripts":{"test":"node test.js"}}\n')
+                result = self.release()
+                self.assert_refused(result)
+                self.assertIn("own CI release it", result.stderr)
+                self.assertEqual(self.git(self.work, 'tag'), '')
+
+    def test_workflow_receipt_can_retry_on_the_same_git_tree(self):
+        self.env['RELEASE_TESTED_SHA'] = self.validated
+        self.race('src/lib.rs', 'pub fn fixture() {}\n')
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'main^'),
+                         self.git(self.other, 'rev-parse', 'HEAD'))
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'v1.0.1^{}'),
+                         self.git(self.origin, 'rev-parse', 'main'))
+
+    def test_workflow_receipt_must_match_the_initial_head(self):
+        self.env['RELEASE_TESTED_SHA'] = '0' * 40
+        result = self.release()
+        self.assert_refused(result)
+        self.assertEqual(self.git(self.work, 'rev-parse', 'HEAD'), self.validated)
 
     def test_sibling_releases_preserve_rust_release_initially_and_after_push_race(self):
         for race in [False, True]:
@@ -207,7 +263,8 @@ class ReleaseSync(unittest.TestCase):
                   second=('src/lib.rs', 'pub fn untested_second_race() {}\n'))
         result = self.release()
         self.assert_refused(result)
-        self.assertIn('attempt 2/3', result.stderr)
+        self.assertIn('attempt 1/3', result.stderr)
+        self.assertEqual((self.root / 'race-pending').read_text(), '2')
         self.assertEqual((self.work / 'src/lib.rs').read_text(), 'pub fn fixture() {}\n')
 
     def metadata(self, race):

@@ -142,11 +142,17 @@ commands must generate temporary artifacts outside tracked source or in ignored
 build directories. A caller cannot substitute a source round trip or placeholder
 command for executable native checks and complete feature parity.
 
-Release synchronization also preserves the source tree validated by the current
-run. `version-and-commit.rs` records its starting HEAD and checks fetched immutable
-commits before each rebase and the resulting tree afterward. Only regular release
-metadata files may differ: package versions in Cargo/npm manifests and locks,
-`CHANGELOG.md`, and deleted consumed `changelog.d/*.md` fragments. All remaining
+Release workflows pass the validated SHA to `version-and-commit.rs`. The writer
+requires its starting HEAD to match that receipt and only synchronizes with an
+identical Git tree. When the remote tree changes, its own CI must validate it.
+The writer sends the version commit and its exact annotated tag in a single
+atomic push with a lease on the fetched branch tip.
+
+Standalone callers without a workflow receipt retain guarded synchronization.
+They check fetched immutable commits before each rebase and the resulting tree
+afterward. Only regular release metadata files may differ: package versions in
+Cargo/npm manifests and locks, `CHANGELOG.md`, and deleted consumed
+`changelog.d/*.md` fragments. All remaining
 parsed manifest and lock values must match. New manifests, dependency changes,
 script changes, symlinks, fragment additions/edits and unrelated paths fail closed;
 let the newer commit's own CI run release them. Unsupported lock formats are

@@ -18,8 +18,8 @@ fn behind_is_measured_not_inferred_from_sha_inequality() {
     let source = script();
 
     assert!(
-        source.contains(r#"format!("HEAD..origin/{}", current_branch)"#),
-        "the behind-count must be computed with rev-list HEAD..origin/<branch>"
+        source.contains(r#"format!("HEAD..{remote}")"#),
+        "the behind-count must be computed with rev-list HEAD..<fetched SHA>"
     );
     assert!(
         source.contains("if behind > 0 {"),

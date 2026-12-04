@@ -1,5 +1,5 @@
 use super::{
-    PushFailure, classify_push_failure, collect_changelog_with_date, count_changelog_fragments,
+    collect_changelog_with_date, count_changelog_fragments, is_repository_rule_refusal,
     update_cargo_lock, verify_release_write,
 };
 use std::fs;
@@ -237,43 +237,25 @@ fn repository_rules_are_classified_before_the_rebase_retry() {
         "error: GH013: Repository rule violations found for refs/heads/main.\n",
         "The push was rejected because changes must be made through a pull request.\n"
     );
-    assert_eq!(
-        classify_push_failure(ruleset),
-        PushFailure::RepositoryRules,
-        "a ruleset refusal must never be treated as a rebaseable race"
-    );
-
-    let lowercase_rules = "remote: error: push declined due to repository rule violations";
-    assert_eq!(
-        classify_push_failure(lowercase_rules),
-        PushFailure::RepositoryRules
-    );
+    assert!(is_repository_rule_refusal(ruleset));
+    assert!(is_repository_rule_refusal(
+        "remote: error: push declined due to repository rule violations"
+    ));
+    assert!(is_repository_rule_refusal(
+        "! [remote rejected] refs/tags/v1.0.1 (pre-receive hook declined)"
+    ));
 }
 
 #[test]
-fn a_lost_race_is_classified_for_the_rebase_retry() {
-    let raced = concat!(
-        "Command `git` failed.\n",
-        "stderr: To github.com:org/repo.git\n",
-        " ! [rejected]        main -> main (fetch first)\n",
-        "error: failed to push some refs to 'github.com:org/repo.git'\n",
-        "hint: Updates were rejected because the remote contains work that you do not have locally.\n"
-    );
-    assert_eq!(classify_push_failure(raced), PushFailure::LostRace);
-}
-
-#[test]
-fn an_unknown_push_failure_is_not_masked_as_a_race() {
-    for real_error in [
+fn transport_and_ref_rejections_are_distinct_from_repository_rules() {
+    for output in [
+        "! [rejected] main -> main (stale info)",
+        "! [rejected] v1.0.1 -> v1.0.1 (already exists)",
         "ssh: connect to host github.com port 22: Connection timed out",
         "fatal: unable to access 'https://github.com/': Could not resolve host: github.com",
         "fatal: Authentication failed for 'https://github.com/org/repo.git/'",
     ] {
-        assert_eq!(
-            classify_push_failure(&format!("Command `git` failed.\nstderr: {real_error}")),
-            PushFailure::Other,
-            "{real_error} must surface as a real error, not trigger a rebase"
-        );
+        assert!(!is_repository_rule_refusal(output), "{output}");
     }
 }
 
