@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline CLI regressions: missing Git evidence must not become no-change outputs."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -120,6 +121,68 @@ os.execv(os.environ['REAL_GIT'], [os.environ['REAL_GIT'], *sys.argv[1:]])
         result = self.run_detector()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('GITHUB_OUTPUT', result.stderr)
+
+    def test_multi_commit_push_and_docs_followup_require_real_code_receipts(self):
+        baseline = self.command([self.git, 'rev-parse', 'HEAD'], check=True).stdout.strip()
+        (self.work / 'src/lib.rs').write_text('pub fn fixture_changed() {}\n')
+        self.command([self.git, 'commit', '-qam', 'change Rust'], check=True)
+        code = self.command([self.git, 'rev-parse', 'HEAD'], check=True).stdout.strip()
+        (self.work / 'notes.md').write_text('# Documentation\n')
+        self.command([self.git, 'add', '.'], check=True)
+        self.command([self.git, 'commit', '-qm', 'change only docs'], check=True)
+        head = self.command([self.git, 'rev-parse', 'HEAD'], check=True).stdout.strip()
+        shim = self.work / 'gh'
+        shim.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from urllib.parse import parse_qs, urlsplit
+
+query = urlsplit(sys.argv[2])
+tested = parse_qs(query.query).get("head_sha", [])
+older = json.loads(os.environ["OLDER_RUN"])
+pending = json.loads(os.environ["PENDING_RUN"])
+assert "status" not in parse_qs(query.query)
+if "/workflows/" in query.path:
+    runs = [older] if tested == [older["head_sha"]] else [older, pending]
+    print(json.dumps({"total_count": len(runs), "workflow_runs": runs}))
+elif query.path.endswith("/attempts/2/jobs"):
+    jobs = [{"name": name, "run_id": older["id"], "run_attempt": 2,
+             "status": "completed", "conclusion": "success"}
+            for name in json.loads(os.environ["CODE_JOBS"])]
+    print(json.dumps({"total_count": len(jobs), "jobs": jobs}))
+elif query.path.endswith("/runs/1"):
+    print(json.dumps(older))
+else:
+    sys.exit(1)
+''')
+        shim.chmod(0o755)
+        run = dict(id=1, run_number=1, run_attempt=2, head_sha=baseline, head_branch='main',
+                   event='push', status='completed', conclusion='success')
+        jobs = ['javascript-first / javascript-first', 'Detect Changes', 'Cargo.lock Guard',
+                'Lint and Format Check', 'Release Script Tests', 'Test (ubuntu-24.04, Rust 1.100.0)',
+                'Test (ubuntu-24.04, Rust 1.85.0)', 'Test (macos-26, Rust 1.100.0)',
+                'Test (windows-2025, Rust 1.100.0)', 'Code Coverage', 'Docker Image Build Check',
+                'Build Package', 'Pipeline Status']
+        payload = self.work / 'event.json'
+        self.env.update(GH_BIN=str(shim), GITHUB_REPOSITORY='owner/repo',
+                        GITHUB_WORKFLOW_REF='owner/repo/.github/workflows/release.yml@refs/heads/main',
+                        GITHUB_EVENT_PATH=str(payload), CODE_JOBS=json.dumps(jobs),
+                        OLDER_RUN=json.dumps(run),
+                        PENDING_RUN=json.dumps({**run, 'id': 2, 'run_number': 2, 'head_sha': code,
+                                                'status': 'queued', 'conclusion': None}))
+        for before in (baseline, code):
+            with self.subTest(before=before):
+                payload.write_text(json.dumps({'ref': 'refs/heads/main', 'before': before, 'after': head}))
+                result = self.run_detector()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'compare-base={baseline}', result.stdout)
+                self.assertIn('rs-changed=true', result.stdout)
+
+        payload.write_text(json.dumps({'ref': 'refs/heads/main', 'before': baseline, 'after': head}))
+        self.env['CODE_JOBS'] = json.dumps(jobs[1:])
+        result = self.run_detector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('No validated comparison base', result.stdout)
+        self.assertIn('rs-changed=true', result.stdout)
 
 
 if __name__ == '__main__':

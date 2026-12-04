@@ -3,9 +3,48 @@ name: Security
 on:
   push:
     branches: [main]
+    paths: &security-paths
+      - '**.rs'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/.cargo/**'
+      - '**/rust-toolchain'
+      - '**/rust-toolchain.toml'
+      - '**/package.json'
+      - '**/package-lock.json'
+      - '**/npm-shrinkwrap.json'
+      - '**/.npmrc'
+      - '**/requirements*.txt'
+      - '**/requirements*.in'
+      - '**/pyproject.toml'
+      - '**/poetry.lock'
+      - '**/Pipfile'
+      - '**/Pipfile.lock'
+      - '**/uv.lock'
+      - '**/.python-version'
+      - '.github/workflows/**'
+      - '.github/actions/**'
+      - '.github/codeql/**'
+      - '.github/dependabot.yml'
+      - 'scripts/check-codeql-results.*'
+      - 'scripts/check-dependency-graph.sh'
+      - 'scripts/check-pipeline-status.sh'
+      - 'scripts/detect-javascript.mjs'
+      - 'scripts/github_cli_retry.py'
+      - 'scripts/prepare-audit-source.sh'
+      - 'scripts/read-job-cancel-in-progress.sh'
+      - 'scripts/run-javascript-first*'
+      - 'scripts/run-with-budget-warning.sh'
+      - 'scripts/security_inputs.py'
+      - 'scripts/verify-javascript-provenance.mjs'
+      - 'scripts/workflow_receipts.py'
+      - '!**/.gitkeep'
+      - '!experiments/**.rs'
   pull_request:
+    paths: *security-paths
   schedule:
     - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 # Keep the workflow read-only unless a job explicitly needs an additional scope.
 permissions:
@@ -18,7 +57,40 @@ env:
   GIT_CONFIG_VALUE_0: main
 
 jobs:
+  detect-changes:
+    name: Detect security inputs
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      cargo: ${{ steps.changes.outputs.cargo }}
+      npm: ${{ steps.changes.outputs.npm }}
+      pip: ${{ steps.changes.outputs.pip }}
+      audit: ${{ steps.changes.outputs.audit }}
+      codeql: ${{ steps.changes.outputs.codeql }}
+      graph: ${{ steps.changes.outputs.graph }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect security inputs
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/security_inputs.py
+
   javascript-first:
+    needs: detect-changes
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (needs.detect-changes.result == 'success' &&
+        (needs.detect-changes.outputs.audit == 'true' || needs.detect-changes.outputs.codeql != '[]')))
     concurrency:
       group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-javascript-first-caller
       cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
@@ -30,15 +102,22 @@ jobs:
     concurrency:
       group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-audit
       cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
-    needs: [javascript-first]
-    if: needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha
+    needs: [javascript-first, detect-changes]
+    if: >-
+      !cancelled() && needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.audit == 'true')
     uses: ./.github/workflows/dependency-audit.yml # zizmor: ignore[self-repository]
     with:
       source-sha: ${{ needs.javascript-first.outputs.tested-sha }}
+      cargo: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.cargo == 'true' }}
+      npm: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.npm == 'true' }}
+      pip: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.pip == 'true' }}
 
   codeql:
-    if: needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha
-    needs: [javascript-first]
+    if: >-
+      !cancelled() && needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.codeql != '[]')
+    needs: [javascript-first, detect-changes]
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -51,7 +130,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [rust, actions]
+        language: ${{ fromJSON(needs.detect-changes.outputs.codeql || '["rust","actions"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,17 +142,25 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: none
           config-file: ./.github/codeql/codeql-config.yml
+          # A scheduled scan or a rerun can revisit an immutable push cache key.
+          trap-caching: false
 
       - name: Test SARIF gate
         run: node --test scripts/check-codeql-results.test.mjs
 
+      - name: Create interpreter log directory
+        run: mkdir -- "${RUNNER_TEMP}/codeql-interpreter"
+
       - uses: github/codeql-action/analyze@v4
+        env:
+          CODEQL_ACTION_EXTRA_OPTIONS: >-
+            {"database":{"interpret-results":["--logdir=${{ runner.temp }}/codeql-interpreter"]}}
         with:
           output: codeql-results
 
-      - name: Reject unresolved CodeQL findings
+      - name: Reject incomplete CodeQL analysis
         if: ${{ !cancelled() }}
-        run: node scripts/check-codeql-results.mjs codeql-results
+        run: node scripts/check-codeql-results.mjs codeql-results "${RUNNER_TEMP}/codeql-interpreter"
 
       - name: Preserve CodeQL reports
         if: ${{ !cancelled() }}
@@ -83,9 +170,21 @@ jobs:
           path: codeql-results/
           if-no-files-found: error
 
+      - name: Preserve CodeQL interpreter logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeql-interpreter-${{ matrix.language }}
+          path: ${{ runner.temp }}/codeql-interpreter/
+          if-no-files-found: error
+
   dependency-graph:
     name: Dependency Graph Availability
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    needs: detect-changes
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (needs.detect-changes.result == 'success' && needs.detect-changes.outputs.graph == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
@@ -96,16 +195,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Probe dependency graph
+      - name: Verify dependency graph
         id: graph
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          REQUIRE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--require' || '' }}
+          REQUIRE: ${{ github.event_name != 'pull_request' && '--require' || '' }}
         run: |
+          if [[ "$BASE" =~ ^0{40}$ ]]; then BASE="$HEAD"; fi
           args=("${BASE:-$HEAD}" "$HEAD")
           if [ -n "$REQUIRE" ]; then args+=("$REQUIRE"); fi
           bash scripts/check-dependency-graph.sh "${args[@]}"
@@ -139,6 +240,7 @@ jobs:
   pipeline-status:
     name: Pipeline Status
     needs:
+      - detect-changes
       - javascript-first
       - dependency-audit
       - codeql

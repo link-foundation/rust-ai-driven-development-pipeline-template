@@ -7,8 +7,12 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import YAML from '../.github/dependency-policy/node_modules/yaml/dist/index.js';
 
-function jobs(workflow) {
-  return YAML.parse(readFileSync(new URL(`../.github/workflows/${workflow}.yml`, import.meta.url), 'utf8')).jobs;
+function workflow(name) {
+  return YAML.parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+}
+
+function jobs(name) {
+  return workflow(name).jobs;
 }
 
 function fixture(t) {
@@ -22,6 +26,45 @@ function bash(command, cwd, env = {}) {
     cwd, env: { ...process.env, ...env }, encoding: 'utf8',
   });
 }
+
+test('Security filters repository events and runs both CodeQL lanes without TRAP uploads', () => {
+  const { on, jobs: security } = workflow('security');
+  assert.deepEqual(on.push.paths, on.pull_request.paths);
+  for (const required of ['**.rs', '**/Cargo.lock', '**/package-lock.json', '**/requirements*.txt',
+    '.github/workflows/**', '.github/codeql/**', 'scripts/check-dependency-graph.sh']) {
+    assert.ok(on.push.paths.includes(required));
+  }
+  assert.ok(on.push.paths.includes('!**/.gitkeep'));
+  assert.equal(on.schedule[0].cron, '0 6 * * 1');
+  assert.ok(Object.hasOwn(on, 'workflow_dispatch'));
+  assert.doesNotMatch(security['detect-changes'].if, /schedule|workflow_dispatch/);
+  for (const scan of ['javascript-first', 'dependency-audit', 'codeql', 'dependency-graph']) {
+    assert.match(security[scan].if, /github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'/);
+  }
+  assert.match(security.codeql.strategy.matrix.language, /\["rust","actions"\]/);
+  const init = security.codeql.steps.find(({ uses }) => uses?.includes('/init@'));
+  for (const event of [{ name: 'schedule', attempt: 1 }, { name: 'schedule', attempt: 2 },
+    { name: 'push', attempt: 1 }, { name: 'push', attempt: 2 }]) {
+    assert.equal(init.with['trap-caching'], false, JSON.stringify(event));
+  }
+  const analyze = security.codeql.steps.find(({ uses }) => uses?.includes('/analyze@'));
+  const extra = JSON.parse(analyze.env.CODEQL_ACTION_EXTRA_OPTIONS);
+  assert.deepEqual(extra.database['interpret-results'], ['--logdir=${{ runner.temp }}/codeql-interpreter']);
+  const gate = security.codeql.steps.find(({ name }) => name === 'Reject incomplete CodeQL analysis');
+  assert.match(gate.run, /codeql-results "\$\{RUNNER_TEMP\}\/codeql-interpreter"/);
+  const artifact = security.codeql.steps.find(({ name }) => name === 'Preserve CodeQL reports');
+  assert.equal(artifact.with.path, 'codeql-results/');
+  const interpreterArtifact = security.codeql.steps.find(({ name }) => name === 'Preserve CodeQL interpreter logs');
+  assert.equal(interpreterArtifact.with.path, '${{ runner.temp }}/codeql-interpreter/');
+  assert.equal(interpreterArtifact.if, '${{ !cancelled() }}');
+  const graph = security['dependency-graph'].steps.find(({ id }) => id === 'graph');
+  assert.match(graph.env.REQUIRE, /github\.event_name != 'pull_request' && '--require'/);
+  const audits = workflow('dependency-audit');
+  for (const audit of ['cargo', 'npm', 'pip']) {
+    assert.equal(audits.on.workflow_call.inputs[audit].default, true);
+    assert.equal(audits.jobs[`${audit}-audit`].if, `inputs.${audit}`);
+  }
+});
 
 test('Pages jobs require opt-in and provide actionable setup messages', () => {
   const release = jobs('release');
@@ -198,14 +241,19 @@ test('all package and desktop release writers require an explicit successful aud
   }
 
   const audit = jobs(name)['audit-status'].steps[0].run;
+  const allAudits = { CARGO_EXPECTED: 'success', NPM_EXPECTED: 'success', PIP_EXPECTED: 'success' };
   for (const variable of ['CARGO_RESULT', 'NPM_RESULT', 'PIP_RESULT']) {
     for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
       const outcome = bash(audit, process.cwd(), {
-        CARGO_RESULT: 'success', NPM_RESULT: 'success', PIP_RESULT: 'success', [variable]: result,
+        ...allAudits, CARGO_RESULT: 'success', NPM_RESULT: 'success', PIP_RESULT: 'success', [variable]: result,
       });
       assert.equal(outcome.status, result === 'success' ? 0 : 1, outcome.stdout + outcome.stderr);
     }
   }
+  const scoped = { ...allAudits, CARGO_RESULT: 'skipped', NPM_RESULT: 'success', PIP_RESULT: 'skipped',
+    CARGO_EXPECTED: 'skipped', PIP_EXPECTED: 'skipped' };
+  assert.equal(bash(audit, process.cwd(), scoped).status, 0);
+  assert.equal(bash(audit, process.cwd(), { ...scoped, NPM_RESULT: 'skipped' }).status, 1);
 });
 
 test('npm audits cover tracked locks, including spaces, and fail if coverage is incomplete', (t) => {

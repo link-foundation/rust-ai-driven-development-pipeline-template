@@ -7,6 +7,18 @@ on:
         description: Immutable revision passed by the caller after validation
         required: true
         type: string
+      cargo:
+        description: Audit committed Cargo locks
+        type: boolean
+        default: true
+      npm:
+        description: Audit committed npm locks
+        type: boolean
+        default: true
+      pip:
+        description: Audit committed Python requirements
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -19,6 +31,7 @@ env:
 jobs:
   cargo-audit:
     name: Cargo audit
+    if: inputs.cargo
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -70,6 +83,7 @@ jobs:
 
   npm-audit:
     name: npm audit
+    if: inputs.npm
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -110,6 +124,7 @@ jobs:
 
   pip-audit:
     name: pip audit
+    if: inputs.pip
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -135,13 +150,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require each audit to pass
+      - name: Require each selected audit to pass
         env:
           CARGO_RESULT: ${{ needs.cargo-audit.result }}
           NPM_RESULT: ${{ needs.npm-audit.result }}
           PIP_RESULT: ${{ needs.pip-audit.result }}
+          CARGO_EXPECTED: ${{ inputs.cargo && 'success' || 'skipped' }}
+          NPM_EXPECTED: ${{ inputs.npm && 'success' || 'skipped' }}
+          PIP_EXPECTED: ${{ inputs.pip && 'success' || 'skipped' }}
         run: |
-          if [[ "$CARGO_RESULT" != success || "$NPM_RESULT" != success || "$PIP_RESULT" != success ]]; then
-            echo "::error::Dependency audits must all pass (Cargo: $CARGO_RESULT, npm: $NPM_RESULT, pip: $PIP_RESULT)"
+          if [[ "$CARGO_RESULT" != "$CARGO_EXPECTED" || "$NPM_RESULT" != "$NPM_EXPECTED" || "$PIP_RESULT" != "$PIP_EXPECTED" ]]; then
+            echo "::error::Selected dependency audits must pass (Cargo: $CARGO_RESULT/$CARGO_EXPECTED, npm: $NPM_RESULT/$NPM_EXPECTED, pip: $PIP_RESULT/$PIP_EXPECTED)"
             exit 1
           fi
