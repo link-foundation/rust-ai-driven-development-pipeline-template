@@ -79,6 +79,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [0.22.10] - 2026-12-04
+
+### Fixed
+
+- Report Docker Hub upload cancellation separately from the verified write probe, and send cleanup credentials only to a safe same-origin URL.
+- Publish the version commit and its annotated tag in one Git transaction. An advanced branch with a different tree needs its own CI validation before releasing.
+- Keep Cargo dependency downloads in the CI caches without archiving build targets.
 ## [0.22.9] - 2026-12-03
 
 ### Fixed
