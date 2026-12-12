@@ -144,7 +144,7 @@ jobs:
       #     --min-confidence low --persona regular .
       # Scan the repository, including Dependabot and actions outside .github.
       # Future Dependabot configs need cooldown: {default-days: 7} per ecosystem.
-      - uses: zizmorcore/zizmor-action@v0.8.1
+      - uses: zizmorcore/zizmor-action@v0.9.2
         with:
           inputs: .
           advanced-security: false
@@ -210,7 +210,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # safely handle action inputs (#187)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # safely handle action inputs (#187)
         with:
           toolchain: 1.100.0
 
