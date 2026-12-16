@@ -79,7 +79,7 @@ fn documentation_deploy_is_independent_from_release_publication() {
     let workflow = release_workflow();
     let deploy_docs = job_block(&workflow, "deploy-docs");
 
-    assert!(deploy_docs.contains("needs: [javascript-first, build]"));
+    assert!(deploy_docs.contains("needs: [javascript-first, build, pages-artifact]"));
     assert!(deploy_docs.contains("needs.build.result == 'success'"));
     assert!(deploy_docs.contains("github.ref == 'refs/heads/main'"));
     assert!(!deploy_docs.contains("needs: [auto-release, manual-release]"));
@@ -99,8 +99,9 @@ fn documentation_deploy_uses_github_pages_artifact_flow() {
     assert!(deploy_docs.contains("name: github-pages"));
     assert!(deploy_docs.contains("url: ${{ steps.deployment.outputs.page_url }}"));
     assert!(deploy_docs.contains("uses: actions/configure-pages@v6"));
-    assert!(deploy_docs.contains("uses: actions/upload-pages-artifact@v5"));
-    assert!(deploy_docs.contains("path: target/doc"));
+    let upload = job_block(&workflow, "pages-artifact");
+    assert!(upload.contains("uses: actions/upload-pages-artifact@v5"));
+    assert!(upload.contains("path: target/doc"));
     assert!(deploy_docs.contains("id: deployment"));
     assert!(deploy_docs.contains("uses: actions/deploy-pages@v5"));
     assert!(!deploy_docs.contains("contents: write"));
@@ -111,7 +112,7 @@ fn documentation_deploy_uses_github_pages_artifact_flow() {
 #[test]
 fn documentation_deploy_publishes_working_pages_root() {
     let workflow = release_workflow();
-    let deploy_docs = job_block(&workflow, "deploy-docs");
+    let deploy_docs = job_block(&workflow, "pages-artifact");
 
     let build_docs = deploy_docs
         .find("- name: Build documentation")
@@ -194,6 +195,7 @@ fn release_workflow_jobs_have_explicit_timeouts() {
         ("docker-publish", 60),
         ("docker-merge-manifest", 10),
         ("changelog-pr", 10),
+        ("pages-artifact", 15),
         ("deploy-docs", 15),
         ("pipeline-status", 5),
     ];

@@ -313,10 +313,10 @@ jobs:
 
       - name: Install locked secretlint
         # The locked Secretlint core includes the recommended rules.
-        run: npm ci --prefix .github/secretlint --ignore-scripts --no-audit --no-fund
+        run: bash scripts/retry-npm.sh npm ci --prefix .github/secretlint --ignore-scripts --no-audit --no-fund
 
       - name: Install locked dependency policy parsers
-        run: npm ci --prefix .github/dependency-policy --ignore-scripts --no-audit --no-fund
+        run: bash scripts/retry-npm.sh npm ci --prefix .github/dependency-policy --ignore-scripts --no-audit --no-fund
 
       - name: Test dependency update coverage
         run: node --test .github/dependency-policy/check.test.mjs
@@ -734,7 +734,7 @@ jobs:
         run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
 
       - name: Install locked workflow parsers
-        run: npm ci --prefix .github/dependency-policy --ignore-scripts
+        run: bash scripts/retry-npm.sh npm ci --prefix .github/dependency-policy --ignore-scripts
 
       - name: Run release script unit tests
         # Every script carrying a `#[cfg(test)]` module is built as its own test
@@ -1502,13 +1502,9 @@ jobs:
   # === DEPLOY DOCUMENTATION ===
   # Pages deployment is opt-in. See README.md "Deploying API documentation".
   # Keep it independent from package/GitHub release publication.
-  deploy-docs:
-    name: Deploy Rust Documentation
+  pages-artifact:
+    name: Prepare Rust Documentation
     needs: [javascript-first, build]
-    concurrency:
-      group: main-writer-${{ github.repository }}
-      cancel-in-progress: false
-      queue: max
     if: |
       vars.DEPLOY_GITHUB_PAGES == 'true' &&
       needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
@@ -1521,20 +1517,16 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      actions: read
+    outputs:
+      artifact-name: ${{ steps.visible.outputs.name }}
+    env:
+      PAGES_NAME: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.javascript-first.outputs.tested-sha == github.sha && github.sha }}
           persist-credentials: false
-
-      - name: Configure GitHub Pages
-        id: pages
-        uses: actions/configure-pages@v6
 
       - uses: ./.github/actions/setup-python # zizmor: ignore[self-repository]
 
@@ -1574,14 +1566,64 @@ jobs:
         run: find target/doc -maxdepth 2 -print
 
       - name: Upload GitHub Pages artifact
+        id: upload
         uses: actions/upload-pages-artifact@v5
         with:
+          name: ${{ env.PAGES_NAME }}
           path: target/doc
           include-hidden-files: true
+
+      - name: Wait for Pages artifact indexing
+        id: visible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          for attempt in {1..10}; do
+            echo "Checking Pages artifact visibility (attempt $attempt)"
+            if [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_NAME" --jq '.artifacts[].id')" == "${ARTIFACT_ID:?}" ]]; then
+              echo "name=$PAGES_NAME" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Pages artifact $ARTIFACT_ID unavailable. Rerun the artifact job."
+          exit 1
+
+  deploy-docs:
+    name: Deploy Rust Documentation
+    needs: [javascript-first, build, pages-artifact]
+    concurrency:
+      group: main-writer-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    if: |
+      vars.DEPLOY_GITHUB_PAGES == 'true' &&
+      needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
+      needs.pages-artifact.result == 'success' && !cancelled() &&
+      needs.build.result == 'success' && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_dispatch' && github.event.inputs.release_mode == 'instant')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v6
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.pages-artifact.outputs.artifact-name }}
         # Remove when actions/deploy-pages#434 ships; retain every other warning.
         env:
           NODE_OPTIONS: --disable-warning=DEP0040
@@ -1620,6 +1662,7 @@ jobs:
       - docker-publish
       - docker-merge-manifest
       - changelog-pr
+      - pages-artifact
       - deploy-docs
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04

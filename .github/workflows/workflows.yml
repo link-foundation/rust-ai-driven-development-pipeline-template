@@ -167,6 +167,9 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
+          PIPX_HOME: ${{ runner.temp }}/zizmor-pipx
+          PIPX_SHARED_LIBS: ${{ runner.temp }}/zizmor-pipx/shared
+          PIPX_BIN_DIR: ${{ runner.temp }}/zizmor-pipx/bin
         run: |
           pipx run zizmor==1.32.0 --config .github/zizmor.yml \
             --persona pedantic --min-severity high --min-confidence high \

@@ -32,7 +32,7 @@
 //! [dependencies]
 //! regex = "1.13.1"
 //! semver = "1.0.28"
-//! serde_json = "1.0.154"
+//! serde_json = "1.0.157"
 //! ureq = "3.5.2"
 //! ```
 

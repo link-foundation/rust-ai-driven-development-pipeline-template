@@ -128,7 +128,7 @@ test('repository config covers only real dependencies and CI always executes the
   assert.ok(job.needs.includes('javascript-first'));
   assert.match(job.if, /tested-sha == github.sha/);
   const runs = job.steps.map(step => step.run).filter(Boolean);
-  assert.ok(runs.includes('npm ci --prefix .github/dependency-policy --ignore-scripts --no-audit --no-fund'));
+  assert.ok(runs.includes('bash scripts/retry-npm.sh npm ci --prefix .github/dependency-policy --ignore-scripts --no-audit --no-fund'));
   assert.ok(runs.includes('node --test .github/dependency-policy/check.test.mjs'));
   assert.ok(runs.includes('node .github/dependency-policy/check.mjs'));
   assert.ok(workflow.jobs['pipeline-status'].needs.includes('secrets-scan'));

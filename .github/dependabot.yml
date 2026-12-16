@@ -15,9 +15,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    groups:
-      actions:
-        patterns: ['*']
 
   - package-ecosystem: cargo
     directory: /

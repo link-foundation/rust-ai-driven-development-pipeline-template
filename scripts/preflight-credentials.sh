@@ -185,6 +185,15 @@ check_docker_hub() {
   local auth_body payload registry_token
   auth_body=$(http -u "$username:$token" \
     "$DOCKER_AUTH/token?service=registry.docker.io&scope=repository:${image}:pull,push")
+  case "${auth_body##*"$NEWLINE"}" in
+    401)
+      bad "Docker Hub rejected credentials for ${image} (HTTP 401). Check DOCKERHUB_USERNAME and DOCKERHUB_TOKEN"
+      return 0 ;;
+    200) ;;
+    *)
+      unknown 'Docker Hub token endpoint unavailable or rate limited'
+      return 0 ;;
+  esac
   payload="${auth_body%"${NEWLINE}"*}"
   registry_token=$(printf '%s' "$payload" | sed -n 's/.*"token" *: *"\([^"]*\)".*/\1/p')
   if [ -z "$registry_token" ]; then

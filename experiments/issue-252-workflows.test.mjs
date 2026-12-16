@@ -82,7 +82,8 @@ test('Pages jobs require opt-in and provide actionable setup messages', () => {
   const failure = deploy.steps.find(({ name }) => name === 'Explain Pages deployment failure');
   assert.equal(failure.if, "failure() && (steps.pages.outcome == 'failure' || steps.deployment.outcome == 'failure')");
   assert.match(bash(failure.run, process.cwd()).stdout, /::error::.*Source.*GitHub Actions/);
-  assert.ok(deploy.steps.indexOf(configure) < deploy.steps.findIndex(({ name }) => name === 'Build documentation'));
+  assert.ok(release['pages-artifact'].steps.some(({ name }) => name === 'Build documentation'));
+  assert.ok(deploy.steps.indexOf(configure) < deploy.steps.findIndex(({ id }) => id === 'deployment'));
 });
 
 test('the Cargo audit checks every tracked lock with deny warnings and reports missing files', (t) => {
@@ -320,4 +321,123 @@ test('release authentication uses opt-in and pre-commit runs before publishing',
   assert.match(hooks.run, /pip.*--require-hashes -r requirements-dev\.txt/);
   assert.match(hooks.run, /pre-commit.*run --all-files/);
   assert.equal(hooks.env.SKIP, 'cargo-fmt,cargo-clippy,cargo-test');
+});
+
+test('large PRs select full CodeQL and Actions updates are independent', () => {
+  const expression = jobs('security').codeql.env.CODEQL_ACTION_DIFF_INFORMED_QUERIES;
+  assert.equal(expression, "${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 300 && 'false' || '' }}");
+  const limit = Number(expression.match(/>= (\d+)/)[1]);
+  assert.deepEqual([299, 300, 301].map(n => n >= limit), [false, true, true]);
+  const updates = YAML.parse(readFileSync('.github/dependabot.yml', 'utf8')).updates;
+  assert.equal(updates.find(u => u['package-ecosystem'] === 'github-actions').groups, undefined);
+});
+
+test('npm retries only transient errors and returns the last failure', (t) => {
+  const cwd = fixture(t);
+  const retry = join(process.cwd(), 'scripts/retry-npm.sh');
+  for (const [code, success, attempts, status] of [['EAI_AGAIN', 2, 2, 0], ['EUSAGE', 0, 1, 7], ['ENETUNREACH', 0, 3, 7]]) {
+    writeFileSync(join(cwd, 'calls'), '');
+    const result = bash(`sleep() { :; }; export -f sleep
+      bash "$RETRY" bash -c 'echo x >>calls; if [[ $(wc -l <calls) == "$SUCCESS" ]]; then exit 0; fi; echo "$CODE"; exit 7'`,
+      cwd, { RETRY: retry, SUCCESS: success, CODE: code });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(join(cwd, 'calls'), 'utf8'), 'x\n'.repeat(attempts));
+  }
+});
+
+test('Docker token rejection is actionable, rate limits and connection failures stay unknown', () => {
+  for (const mode of ['report', 'release']) {
+    for (const code of ['401', '429', '000']) {
+      const result = bash(`curl() { printf '{}\\n%s' "$CODE"; }; export -f curl
+        bash scripts/preflight-credentials.sh`, process.cwd(), {
+        CODE: code, PREFLIGHT_MODE: mode, DOCKERHUB_IMAGE: 'test/image',
+        DOCKERHUB_USERNAME: 'example', DOCKERHUB_TOKEN: 'dummy',
+        CRATES_IO_TRUSTED_PUBLISHING: 'true', CRATES_PREFLIGHT_PHASE: 'availability',
+        ACTIONS_ID_TOKEN_REQUEST_URL: 'example', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'dummy',
+      });
+      assert.equal(result.status, mode === 'report' ? 0 : 1, result.stdout);
+      assert.match(result.stdout, code === '401' ? /test\/image .*401.*DOCKERHUB_USERNAME.*DOCKERHUB_TOKEN/ : /1 unknown/);
+    }
+  }
+});
+
+test('Pages deploy consumes the indexed attempt even on a deploy-only rerun', (t) => {
+  const release = jobs('release');
+  const upload = release['pages-artifact'];
+  const deploy = release['deploy-docs'];
+  assert.equal(upload.env.PAGES_NAME, 'github-pages-${{ github.run_id }}-${{ github.run_attempt }}');
+  assert.ok(deploy.needs.includes('pages-artifact'));
+  assert.equal(deploy.steps.find(s => s.id === 'deployment').with.artifact_name,
+    '${{ needs.pages-artifact.outputs.artifact-name }}');
+  for (const id of ['42', '43']) {
+    const cwd = fixture(t);
+    const result = bash(`sleep() { :; }
+      gh() { if [[ -f seen ]]; then echo 42; else touch seen; fi; }
+      ${upload.steps.find(s => s.id === 'visible').run}`, cwd,
+      { GITHUB_OUTPUT: 'out', ARTIFACT_ID: id, PAGES_NAME: 'github-pages-1-2' });
+    assert.equal(result.status, id === '42' ? 0 : 1);
+    if (!result.status) assert.equal(readFileSync(join(cwd, 'out'), 'utf8'), 'name=github-pages-1-2\n');
+  }
+});
+
+test('raw transport retries from an empty directory and fails closed before extraction', (t) => {
+  const steps = YAML.parse(readFileSync('.github/actions/download-artifact/action.yml', 'utf8')).runs.steps;
+  const [first, cleanup, last, extract] = steps.slice(-4);
+  assert.equal(first['continue-on-error'], true);
+  assert.equal(last.if, "steps.first.outcome == 'failure'");
+  assert.equal(cleanup.if, last.if);
+  assert.equal(last.uses, first.uses);
+  assert.deepEqual(last.with, first.with);
+  assert.equal(last.with['digest-mismatch'], 'error');
+  assert.equal(last.with['skip-decompress'], true);
+  assert.equal(last['continue-on-error'], undefined);
+  assert.equal(extract.if, undefined);
+  for (const failure of ['', 'missing ID', 'digest mismatch']) {
+    const raw = fixture(t);
+    const calls = [];
+    const download = (step, id) => {
+      calls.push(id);
+      if (step === first) {
+        writeFileSync(join(raw, 'partial'), 'invalid');
+        throw Error('missing ID');
+      }
+      assert.throws(() => readFileSync(join(raw, 'partial')), { code: 'ENOENT' });
+      if (failure) throw Error(failure);
+      return 'archive';
+    };
+    const replay = () => {
+      for (const step of [first, cleanup, last]) {
+        if (step.run) {
+          const result = bash('sleep() { :; }\n' + step.run, raw, { RAW: raw });
+          assert.equal(result.status, 0);
+          continue;
+        }
+        try {
+          return download(step, 17);
+        } catch (error) {
+          if (!step['continue-on-error']) throw error;
+        }
+      }
+    };
+    if (failure) assert.throws(replay, { message: failure });
+    else assert.equal(replay(), 'archive');
+    assert.deepEqual(calls, [17, 17]);
+  }
+});
+
+test('pedantic audit overrides inherited pipx directories and propagates findings', (t) => {
+  const cwd = fixture(t);
+  const audit = jobs('workflows').zizmor.steps.find(s => s.run?.includes('pipx run'));
+  const env = {};
+  for (const key of ['PIPX_HOME', 'PIPX_SHARED_LIBS', 'PIPX_BIN_DIR']) {
+    env[key] = audit.env[key].replace('${{ runner.temp }}', cwd);
+    assert.ok(env[key].startsWith(cwd + '/zizmor-pipx'));
+  }
+  const result = bash(`pipx() {
+    mkdir -p "$PIPX_HOME" "$PIPX_SHARED_LIBS" "$PIPX_BIN_DIR"
+    [[ "$2" == zizmor==1.32.0 ]] || return 2
+    return 17
+  }
+  ${audit.run}`, cwd, env);
+  assert.equal(result.status, 17);
 });

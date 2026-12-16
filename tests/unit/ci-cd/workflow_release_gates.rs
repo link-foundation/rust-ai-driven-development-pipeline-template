@@ -348,7 +348,7 @@ fn rustdoc_warnings_are_gated_before_release_jobs() {
 #[test]
 fn documentation_deploy_keeps_fail_closed_rustdoc_flags() {
     let workflow = release_workflow();
-    let deploy_docs = job_block(&workflow, "deploy-docs");
+    let deploy_docs = job_block(&workflow, "pages-artifact");
     let build_docs = step_block(deploy_docs, "Build documentation");
 
     assert!(build_docs.contains("RUSTDOCFLAGS: -D warnings"));

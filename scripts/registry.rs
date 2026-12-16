@@ -3,7 +3,7 @@
 //! ```cargo
 //! [dependencies]
 //! ureq = "3.5.2"
-//! serde_json = "1.0.154"
+//! serde_json = "1.0.157"
 //! ```
 #![allow(dead_code)] // Each standalone script uses a different subset of this module.
 
@@ -205,6 +205,7 @@ pub fn artifact_exists(
     headers: &[(&str, &str)],
     field: &str,
     expected: &str,
+    published: impl FnOnce(&serde_json::Value) -> bool,
 ) -> Result<bool, String> {
     let Some(body) = get_body(url, headers)? else {
         return Ok(false);
@@ -216,7 +217,7 @@ pub fn artifact_exists(
             "Invalid artifact response from {url}: expected {field}={expected}"
         ));
     }
-    Ok(true)
+    Ok(published(&data))
 }
 
 #[cfg(test)]

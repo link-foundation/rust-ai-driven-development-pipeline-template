@@ -41,7 +41,7 @@
 //! ```cargo
 //! [dependencies]
 //! regex = "1.13.1"
-//! serde_json = "1.0.154"
+//! serde_json = "1.0.157"
 //! ```
 
 use regex::Regex;
