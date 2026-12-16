@@ -40,7 +40,7 @@ toml = "1.2.1"
 regex = "1.13.1"
 semver = "1.0.28"
 serde_json = "1.0.157"
-walkdir = "2.5.0"
+walkdir = "3.1.0"
 
 [lints.rust]
 unsafe_code = "forbid"
