@@ -114,6 +114,8 @@ jobs:
       pip: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.pip == 'true' }}
 
   codeql:
+    env:
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 300 && 'false' || '' }}
     if: >-
       !cancelled() && needs.javascript-first.result == 'success' && needs.javascript-first.outputs.tested-sha == github.sha &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.codeql != '[]')

@@ -9,7 +9,7 @@
 //! ```cargo
 //! [dependencies]
 //! regex = "1.13.1"
-//! serde_json = "1.0.154"
+//! serde_json = "1.0.157"
 //! ```
 
 #[cfg(not(test))]
@@ -359,6 +359,20 @@ fn main() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let combined = format!("{stderr}{stdout}");
         if is_existing_release_error(&combined) {
+            let existing = Command::new("gh")
+                .args(["api", &format!("repos/{repository}/releases/tags/{tag}")])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok());
+            if !existing.is_some_and(|page| {
+                page["tag_name"] == tag && page["draft"] == false && page["prerelease"] == false
+            }) {
+                eprintln!(
+                    "Cannot verify a public stable release for {tag}. Check repository access, publish the draft or clear the prerelease flag for this tag, then rerun the release job."
+                );
+                exit(1);
+            }
             println!("Release {tag} already exists, skipping");
         } else {
             let details = combined.trim();

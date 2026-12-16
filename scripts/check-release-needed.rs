@@ -36,7 +36,7 @@
 //! [dependencies]
 //! regex = "1.13.1"
 //! ureq = "3.5.2"
-//! serde_json = "1.0.154"
+//! serde_json = "1.0.157"
 //! ```
 
 use std::env;
@@ -100,7 +100,7 @@ fn check_docker_hub_tag(image: &str, version: &str) -> bool {
         format!("https://hub.docker.com/v2/repositories/{namespace}/{repository}/tags/{version}");
     registry::or_exit(
         "Docker Hub tag lookup",
-        registry::artifact_exists(&url, &[], "name", version),
+        registry::artifact_exists(&url, &[], "name", version, |_| true),
     )
 }
 
@@ -120,6 +120,7 @@ fn check_github_release(repository: &str, tag_prefix: &str, version: &str) -> bo
             &headers,
             "tag_name",
             &format!("{tag_prefix}{version}"),
+            |page| page["draft"] == false && page["prerelease"] == false,
         ),
     )
 }
@@ -239,7 +240,9 @@ fn main() -> std::io::Result<()> {
                 image, dockerhub_published
             );
         } else {
-            println!("Docker Hub artifact check skipped: DOCKERHUB_IMAGE or Dockerfile is not configured");
+            println!(
+                "Docker Hub artifact check skipped: DOCKERHUB_IMAGE or Dockerfile is not configured"
+            );
         }
         println!(
             "GitHub release {}{} published: {}",

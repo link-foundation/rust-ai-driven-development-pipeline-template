@@ -42,7 +42,8 @@ class RegistryRegressions(unittest.TestCase):
                     if self.path.endswith('/fixture'):
                         data = {'versions': [{'num': cls.maximum, 'yanked': False}]}
                     elif '/releases/tags/' in self.path:
-                        data = {'tag_name': self.path.rsplit('/', 1)[1]}
+                        data = {'tag_name': self.path.rsplit('/', 1)[1],
+                                'draft': cls.mode == 'draft', 'prerelease': cls.mode == 'prerelease'}
                     elif '/tags/' in self.path:
                         data = {'name': self.path.rsplit('/', 1)[1]}
                     elif self.path.endswith('/1.2.3'):
@@ -119,6 +120,18 @@ class RegistryRegressions(unittest.TestCase):
         args = ['--bump-type', 'patch'] if name == 'version-and-commit.rs' else []
         return subprocess.run([self.rust_script, str(self.scripts / name), *args], cwd=self.work,
                               env=self.env, capture_output=True, text=True, timeout=40)
+
+    def test_staged_or_missing_page_recovers_without_bumping_published_crate(self):
+        self.__class__.scope = '/repos/'
+        for mode in ['draft', 'prerelease', '404']:
+            with self.subTest(mode=mode):
+                self.__class__.mode = mode
+                self.output.unlink(missing_ok=True)
+                result = self.script('check-release-needed.rs')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for flag in ['crate_published=true', 'github_release_published=false',
+                             'should_release=true', 'skip_bump=true']:
+                    self.assertIn(flag, self.output.read_text())
 
     def test_failed_lookup_never_decides_release_or_mutates_version(self):
         for mode in ['503', '429', '403', 'malformed', 'drop']:
