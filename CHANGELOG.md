@@ -81,6 +81,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [0.22.12] - 2026-12-16
+
+### Fixed
+- Require public stable GitHub releases, diagnose Docker Hub login failures and isolate Pages deployments across retries.
+- Retry transient artifact and npm failures, isolate pipx, separate Actions updates and select full CodeQL analysis for large pull requests.
+
+### Security
+- Update serde_json to 1.0.157 and replace yanked Serde packages with 1.0.230.
 ## [0.22.11] - 2026-12-04
 
 ### Fixed
