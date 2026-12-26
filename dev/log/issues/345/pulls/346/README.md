@@ -96,3 +96,19 @@ that failure. The other five workflows passed. Keep the curated evidence here
 and leave raw session directories untracked. The existing all-files hook still
 enforces 500 KiB. A publisher using forced staging can override ignore rules,
 as reported in [hive-mind #4448](https://github.com/link-assistant/hive-mind/issues/4448).
+
+## Recurrence on 5867607
+
+[Run 52020278207](https://github.com/link-foundation/rust-ai-driven-development-pipeline-template/actions/runs/52020278207)
+shows that force-staging bypassed the ignore rule again after d810504 passed.
+Combined lines 253–258 report 2049 KiB and 858 KiB. Lines 15422–15424 list
+pre-commit as the sole failed prerequisite. The same hook failed locally with
+both files present. Remove those files from the index and keep the evidence here.
+
+Use the [pre-commit file filters](https://pre-commit.com/#filtering-files-with-types)
+to apply the existing size hook twice with disjoint paths. Allow up to 5 MiB
+per generated solve log or matching Codex transcript, enough for both observed
+sessions with room for growth. All other files retain the 500 KiB limit.
+Both checks enforce tracked files on every all-files run. The issue 252 workflow
+suite checks the boundary between these sets. Both hooks passed against the
+actual forced upload before removing it from the index.

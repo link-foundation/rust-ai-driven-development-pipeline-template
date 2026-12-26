@@ -10,6 +10,12 @@ repos:
       - id: check-yaml
       - id: check-added-large-files
         args: [--enforce-all]
+        # hive-mind force-stages these two generated files even when ignored.
+        exclude: &solver_logs '^dev/log/issues/[0-9]+/pulls/[0-9]+/sessions/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/(?:solve\.log|codex-\1\.jsonl)$'
+      - id: check-added-large-files
+        name: Check generated solver transcript sizes
+        files: *solver_logs
+        args: [--enforce-all, --maxkb=5120]
       - id: check-merge-conflict
       - id: check-toml
       - id: debug-statements
