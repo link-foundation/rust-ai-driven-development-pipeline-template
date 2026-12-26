@@ -411,7 +411,7 @@ fn a_disabled_docker_path_is_a_skip_not_a_failure() {
 
 /// The job exists, runs first alongside the other entry jobs, and computes
 /// its mode from the event -- release for push-to-main and the manual
-/// instant release, report for everything else.
+/// instant release, skip for everything else.
 #[test]
 fn release_yml_declares_the_preflight_job_with_the_mode_split() {
     let workflow = release_yml();
@@ -421,9 +421,10 @@ fn release_yml_declares_the_preflight_job_with_the_mode_split() {
         "timeout-minutes: 5",
         "persist-credentials: false",
         "bash scripts/preflight-credentials.sh",
-        "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+        "github.event_name == 'push'",
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
         "github.event_name == 'workflow_dispatch' && github.event.inputs.release_mode == 'instant'",
-        "'release' || 'report'",
+        "PREFLIGHT_MODE: release",
     ] {
         assert!(
             job.contains(required),

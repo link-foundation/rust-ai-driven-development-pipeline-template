@@ -32,7 +32,14 @@ jobs:
       group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-resolve
       cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     name: Resolve release
-    if: ${{ vars.DESKTOP_RELEASE_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    if: >-
+      vars.DESKTOP_RELEASE_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -60,9 +67,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ steps.release.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+          CI_HEAD: ${{ github.event.workflow_run.head_sha }}
         run: |
-          sha="$(python3 scripts/github_cli_retry.py api "repos/$REPO/commits/$TAG" --jq .sha)"
+          # Check provenance again in the response that binds the immutable SHA.
+          commit="$(python3 scripts/github_cli_retry.py api "repos/$REPO/commits/$TAG")"
+          sha="$(jq -er .sha <<< "$commit")"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$EVENT" == workflow_run && "$sha" != "$CI_HEAD" ]]; then
+            [[ "$(jq -er '.parents[0].sha' <<< "$commit")" == "$CI_HEAD" ]]
+          fi
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
 
   javascript-first:

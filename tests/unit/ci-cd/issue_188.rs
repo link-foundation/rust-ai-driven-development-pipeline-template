@@ -96,8 +96,8 @@ fn security_scanners_and_secretlint_are_pinned() {
     assert!(release.contains("node --test .github/scripts/check-secrets.test.mjs"));
     assert!(release.contains("node .github/scripts/check-secrets.mjs"));
     let manifest = read(".github/secretlint/package.json");
-    assert!(manifest.contains("\"@secretlint/core\": \"14.1.0\""));
-    assert!(manifest.contains("\"@secretlint/source-creator\": \"14.1.0\""));
+    assert!(manifest.contains("\"@secretlint/core\": \"15.3.0\""));
+    assert!(manifest.contains("\"@secretlint/source-creator\": \"15.3.0\""));
     let lock = read(".github/secretlint/package-lock.json");
     assert!(lock.contains("\"lockfileVersion\": 3"));
     assert!(!lock.contains("registry.npmjs.org/debug/-/"));

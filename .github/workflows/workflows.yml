@@ -142,6 +142,7 @@ jobs:
       # (issue #166):
       #   pipx run zizmor==1.32.0 --config .github/zizmor.yml \
       #     --min-confidence low --persona regular .
+      #   pipx run zizmor==1.32.0 --config .github/zizmor.yml --persona pedantic --min-severity high --min-confidence high .
       # Scan the repository, including Dependabot and actions outside .github.
       # Future Dependabot configs need cooldown: {default-days: 7} per ecosystem.
       - uses: zizmorcore/zizmor-action@v0.8.1
@@ -165,15 +166,18 @@ jobs:
       # reintroduces a mutable image reference.
       - name: Audit for pedantic-only high-severity findings
         timeout-minutes: 10
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PIPX_HOME: ${{ runner.temp }}/zizmor-pipx
-          PIPX_SHARED_LIBS: ${{ runner.temp }}/zizmor-pipx/shared
-          PIPX_BIN_DIR: ${{ runner.temp }}/zizmor-pipx/bin
-        run: |
-          pipx run zizmor==1.32.0 --config .github/zizmor.yml \
-            --persona pedantic --min-severity high --min-confidence high \
-            .
+        uses: zizmorcore/zizmor-action@v0.8.1
+        with:
+          inputs: .
+          advanced-security: false
+          annotations: true
+          online-audits: true
+          token: ${{ github.token }}
+          config: .github/zizmor.yml
+          version: 1.32.0
+          persona: pedantic
+          min-severity: high
+          min-confidence: high
 
   # actionlint checks inline run blocks; this covers standalone scripts too.
   shellcheck:

@@ -2,8 +2,8 @@
   "private": true,
   "description": "Locked CI credential scanner",
   "devDependencies": {
-    "@secretlint/core": "14.1.0",
-    "@secretlint/source-creator": "14.1.0",
+    "@secretlint/core": "15.3.0",
+    "@secretlint/source-creator": "15.3.0",
     "debug": "file:./debug-adapter",
     "weald": "1.1.3"
   },

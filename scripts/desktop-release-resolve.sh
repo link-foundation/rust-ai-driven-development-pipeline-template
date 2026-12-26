@@ -23,19 +23,20 @@ if [ "$EVENT" = workflow_run ]; then
     # Defensive tier: supports release pipelines that tag the CI commit itself.
     TAG="$(github api "repos/$REPO/tags?per_page=100" --paginate \
       --jq ".[] | select(.commit.sha == \"$HEAD_SHA\") | .name" 2>/dev/null \
-      | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+      | grep -E '^([a-zA-Z][a-zA-Z0-9-]*_)?v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
     if [ -z "$TAG" ]; then
       # Normal tier: this template creates and tags a child release commit.
       TAG="$(latest_release)"
       if [ -n "$TAG" ]; then
         parent="$(github api "repos/$REPO/commits/$TAG" --jq '.parents[0].sha' 2>/dev/null || true)"
+        [[ "$parent" == "$HEAD_SHA" ]] || SHOULD_BUILD=false
         echo "Resolved latest release $TAG (release parent: ${parent:-unknown}; CI head: $HEAD_SHA)."
       fi
     fi
   fi
 fi
 
-[ -n "$TAG" ] || TAG="$(latest_release)"
+if [[ "$EVENT" != workflow_run && -z "$TAG" ]]; then TAG="$(latest_release)"; fi
 if [ -z "$TAG" ] || ! github release view "$TAG" --repo "$REPO" --json tagName >/dev/null 2>&1; then
   SHOULD_BUILD=false
 fi
@@ -45,7 +46,7 @@ fi
 # accepting a release that contains only some desktop assets.
 if [ "$EVENT" = workflow_run ] && [ "$SHOULD_BUILD" = true ]; then
   assets="$(github release view "$TAG" --repo "$REPO" --json assets \
-    --jq '.assets[].name' 2>/dev/null || true)"
+    --jq '.assets[].name')"
   if grep -Fxq BUILD-PROVENANCE.txt <<<"$assets" && grep -Fxq SHA256SUMS.txt <<<"$assets"; then
     SHOULD_BUILD=false
   fi

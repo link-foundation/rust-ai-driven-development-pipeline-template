@@ -148,6 +148,36 @@ fn find_crate_archive(target_directory: &Path, name: &str, version: &str) -> Opt
     archive.is_file().then_some(archive)
 }
 
+fn package_diagnostic(line: &str) -> String {
+    match line {
+        "warning: ignoring test `integration` as `tests/integration/mod.rs` is not included in the published package"
+        | "warning: ignoring test `unit` as `tests/unit/mod.rs` is not included in the published package" => {
+            line.replacen("warning:", "note:", 1)
+        }
+        _ => line.to_owned(),
+    }
+}
+
+fn run_package(cmd: &mut Command) -> std::io::Result<bool> {
+    use std::io::Write;
+    let output = cmd.stdout(std::process::Stdio::inherit()).output()?;
+    let mut stderr = std::io::stderr().lock();
+    for line in output.stderr.split_inclusive(|byte| *byte == b'\n') {
+        if let Ok(text) = std::str::from_utf8(line) {
+            let message = text.trim_end_matches(['\r', '\n']);
+            write!(
+                stderr,
+                "{}{}",
+                package_diagnostic(message),
+                &text[message.len()..]
+            )?;
+        } else {
+            stderr.write_all(line)?;
+        }
+    }
+    Ok(output.status.success())
+}
+
 #[cfg(not(test))]
 fn main() -> std::io::Result<()> {
     let rust_root = match rust_paths::get_rust_root(None, true) {
@@ -194,7 +224,7 @@ fn main() -> std::io::Result<()> {
     cmd.current_dir(&rust_root);
 
     let package_succeeded = match run_cargo_package_with_retries(
-        || cmd.status().map(|status| status.success()),
+        || run_package(&mut cmd),
         CARGO_PACKAGE_MAX_ATTEMPTS,
         |_| {
             std::thread::sleep(std::time::Duration::from_secs(
@@ -272,6 +302,21 @@ fn main() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_checkout_tests_are_expected_omissions() {
+        for target in ["integration", "unit", "third"] {
+            let line = format!(
+                "warning: ignoring test `{target}` as `tests/{target}/mod.rs` is not included in the published package"
+            );
+            assert_eq!(
+                package_diagnostic(&line).starts_with("note:"),
+                target != "third"
+            );
+            assert_eq!(package_diagnostic(&format!("{line}!")), format!("{line}!"));
+        }
+        assert!(!run_package(Command::new("cargo").arg("--invalid-flag")).unwrap());
+    }
 
     #[test]
     fn limit_matches_crates_io_documented_bytes() {

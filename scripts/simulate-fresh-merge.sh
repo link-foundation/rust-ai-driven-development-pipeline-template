@@ -106,7 +106,7 @@ while IFS= read -r check; do
 done <<<"${FRESH_MERGE_CHECKS:-$DEFAULT_CHECKS}"
 
 if [ "${status}" -ne 0 ]; then
-  echo "::error::Checks failed on the simulated merge with origin/${BASE_REF} even though they pass on the pull request head. This is a semantic merge conflict."
+  echo "::error::Checks failed on the simulated merge with origin/${BASE_REF}. Review the failed commands above."
 fi
 
 git checkout --force - >/dev/null 2>&1 || true

@@ -18,7 +18,7 @@
 //!
 //! [dependencies]
 //! regex = "1.13.1"
-//! chrono = "0.4.45"
+//! time = "0.3"
 //! ureq = "3.5.2"
 //! serde_json = "1.0.157"
 //! toml = "1.2.1"
@@ -27,8 +27,6 @@
 // Test harnesses replace main; the real build still denies unused helpers.
 #![cfg_attr(test, allow(dead_code))]
 
-#[cfg(any(not(test), feature = "standalone-script"))]
-use chrono::Utc;
 use regex::Regex;
 use std::env;
 use std::fs;
@@ -36,6 +34,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(not(test))]
 use std::process::exit;
+#[cfg(any(not(test), feature = "standalone-script"))]
+use time::OffsetDateTime;
 
 #[path = "version-and-commit/source-guard.rs"]
 mod source_guard;
@@ -406,7 +406,7 @@ fn remove_changelog_fragments(files: &[PathBuf]) {
 
 #[cfg(any(not(test), feature = "standalone-script"))]
 fn collect_changelog(changelog_dir: &str, changelog_file: &str, version: &str) {
-    let date_str = Utc::now().format("%Y-%m-%d").to_string();
+    let date_str = OffsetDateTime::now_utc().date().to_string();
     collect_changelog_with_date(changelog_dir, changelog_file, version, &date_str);
 }
 

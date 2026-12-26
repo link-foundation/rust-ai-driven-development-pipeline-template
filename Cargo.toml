@@ -18,9 +18,9 @@ rust-version = "1.85"
 include = [
     "src/**/*.rs",
     "examples/**/*.rs",
-    "README.md",
-    "LICENSE",
-    "CHANGELOG.md",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
 ]
 
 [lib]

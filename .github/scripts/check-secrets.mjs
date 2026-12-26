@@ -26,7 +26,11 @@ export async function checkSecrets(root = process.cwd()) {
     rules: rawConfig.rules.map((entry) => {
       const rule = getBuiltinRule(entry.id);
       if (!rule) throw new Error(`Unknown built-in Secretlint rule: ${entry.id}`);
-      return { ...entry, rule };
+      // Secretlint 15 masks pattern names too. Keep the diagnostic category visible.
+      const patterns = entry.options?.patterns;
+      const id = entry.id === '@secretlint/secretlint-rule-pattern' && patterns?.length === 1
+        ? patterns[0].name : entry.id;
+      return { ...entry, id, rule };
     }),
   };
   const readSource = createFileSourceReader();

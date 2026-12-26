@@ -230,7 +230,18 @@ by default. To opt in to Trusted Publishing, register the repository, top-level
 crates.io, then set the GitHub Actions repository variable
 `CRATES_IO_TRUSTED_PUBLISHING` to `true`. Both release jobs exchange OIDC identity
 with the pinned `rust-lang/crates-io-auth-action`. The publishing job verifies the
-selected credential before building.
+selected credential before building. Live preflight runs only for default-branch
+pushes and instant releases dispatched on that branch. Pull requests exercise
+the probes with offline fixtures.
+
+The dependency audit resolves each embedded Cargo manifest under `scripts/`
+in isolation. Run `python3 scripts/audit-script-dependencies.py scripts` with
+cargo-audit installed to reproduce it. The weekly npm audit compares locked
+Secretlint versions with the registry. Before accepting a major update, run
+`node --test .github/scripts/check-secrets.test.mjs` and scan tracked evidence
+with `node .github/scripts/check-secrets.mjs`. Secretlint 15 ignores repeated
+characters in its built-in rules, so an explicit pattern retains detection of
+repeated-character AWS keys in plain and compressed evidence.
 
 The pipeline runs pre-commit hooks against tracked files, including on docs-only
 changes. For repositories generated from this template, protect `main` with a
