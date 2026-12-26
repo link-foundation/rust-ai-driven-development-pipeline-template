@@ -39,7 +39,7 @@ done
 
 # The assertion must match the literal, unexpanded variable.
 # shellcheck disable=SC2016
-if printf '%s\n' "${buggy[@]}" | grep -qF '${DOCKERHUB_IMAGE}'; then
+if [[ "${buggy[*]}" == *'${DOCKERHUB_IMAGE}'* ]]; then
   echo "OK: buggy form reproduces the unexpanded reference"
 else
   echo "FAIL: expected the single-quoted form to leave \${DOCKERHUB_IMAGE} literal"

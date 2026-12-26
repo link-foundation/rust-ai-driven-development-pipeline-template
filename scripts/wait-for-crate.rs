@@ -30,10 +30,10 @@
 //! standalone-script = []
 //!
 //! [dependencies]
-//! regex = "1.13.1"
+//! regex = "1.13.2"
 //! semver = "1.0.28"
 //! serde_json = "1.0.157"
-//! ureq = "3.5.2"
+//! ureq = "3.6.0"
 //! ```
 
 // `rust-script --test` builds this file as a test harness, where `main` is not

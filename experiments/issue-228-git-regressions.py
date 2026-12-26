@@ -158,9 +158,9 @@ else:
         run = dict(id=1, run_number=1, run_attempt=2, head_sha=baseline, head_branch='main',
                    event='push', status='completed', conclusion='success')
         jobs = ['javascript-first / javascript-first', 'Detect Changes', 'Cargo.lock Guard',
-                'Lint and Format Check', 'Release Script Tests', 'Test (ubuntu-24.04, Rust 1.100.0)',
-                'Test (ubuntu-24.04, Rust 1.85.0)', 'Test (macos-26, Rust 1.100.0)',
-                'Test (windows-2025, Rust 1.100.0)', 'Code Coverage', 'Docker Image Build Check',
+                'Lint and Format Check', 'Release Script Tests', 'Test (ubuntu-24.04, Rust 1.101.0)',
+                'Test (ubuntu-24.04, Rust 1.85.0)', 'Test (macos-26, Rust 1.101.0)',
+                'Test (windows-2025, Rust 1.101.0)', 'Code Coverage', 'Docker Image Build Check',
                 'Build Package', 'Pipeline Status']
         payload = self.work / 'event.json'
         self.env.update(GH_BIN=str(shim), GITHUB_REPOSITORY='owner/repo',

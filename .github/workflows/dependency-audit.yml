@@ -93,10 +93,10 @@ jobs:
       - *checkout
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.1'
           package-manager-cache: false
       - name: Use current npm
-        run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
+        run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
       - *prepare-source
       - name: Compare locked scanner with current Secretlint releases
         if: github.event_name == 'schedule'

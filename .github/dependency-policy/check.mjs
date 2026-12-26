@@ -57,6 +57,7 @@ function cargoDependencies(manifest) {
 // Input paths come from Git, including hidden tooling directories and examples.
 export function dependencySurfaces(files, read) {
   const surfaces = [];
+  const tracked = new Set(files);
   const add = (ecosystem, file, detail) => surfaces.push({
     ecosystem, directory: `/${posix.dirname(file) === '.' ? '' : posix.dirname(file)}`, file, detail,
   });
@@ -67,7 +68,9 @@ export function dependencySurfaces(files, read) {
       const manifest = JSON.parse(read(file));
       if (dependencyGroups.some(group => Object.keys(manifest[group] ?? {}).length)) add('npm', file);
     } else if (posix.basename(file) === 'Cargo.toml') {
-      if (cargoDependencies(parseToml(read(file)))) add('cargo', file);
+      const manifest = parseToml(read(file));
+      const lockedWorkspace = manifest.workspace && tracked.has(posix.join(posix.dirname(file), 'Cargo.lock'));
+      if (lockedWorkspace || cargoDependencies(manifest)) add('cargo', file);
     } else if (/^requirements[^/]*\.(?:txt|in)$/.test(posix.basename(file))) {
       if (/^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\[.*?\])?\s*(?:[<>=!~]|$)/m.test(read(file))) add('pip', file);
     } else if (/^\.pre-commit-config\.ya?ml$/.test(posix.basename(file))) {

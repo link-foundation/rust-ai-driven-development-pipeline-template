@@ -428,13 +428,13 @@ test('raw transport retries from an empty directory and fails closed before extr
 test('both online audits enforce findings without pipx bootstrap', () => {
   const steps = jobs('workflows').zizmor.steps;
   assert.ok(!steps.some(s => s.run?.includes('pipx')));
-  const audits = steps.filter(s => s.uses === 'zizmorcore/zizmor-action@v0.8.1');
+  const audits = steps.filter(s => s.uses === 'zizmorcore/zizmor-action@v0.9.2');
   assert.equal(audits.length, 2);
   for (const step of audits) {
     assert.equal(step['continue-on-error'], undefined);
     assert.equal(step.with.inputs, '.');
     assert.equal(step.with.config, '.github/zizmor.yml');
-    assert.equal(step.with.version, '1.32.0');
+    assert.equal(step.with.version, '1.33.1');
     assert.equal(step.with.annotations, true);
     assert.equal(step.with['advanced-security'], false);
     assert.equal(step.with['online-audits'] ?? true, true);

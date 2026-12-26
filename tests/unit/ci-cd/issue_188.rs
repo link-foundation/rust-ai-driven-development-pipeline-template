@@ -89,8 +89,8 @@ fn credentials_persist_explicitly_only_in_serialized_release_writers() {
 fn security_scanners_and_secretlint_are_pinned() {
     let workflow = read(".github/workflows/workflows.yml");
     assert!(workflow.contains("min-confidence: low"));
-    assert!(workflow.contains("zizmor-action@v0.8.1"));
-    assert!(workflow.contains("version: 1.32.0"));
+    assert!(workflow.contains("zizmor-action@v0.9.2"));
+    assert!(workflow.contains("version: 1.33.1"));
     let release = read(".github/workflows/release.yml");
     assert!(release.contains("npm ci --prefix .github/secretlint --ignore-scripts"));
     assert!(release.contains("node --test .github/scripts/check-secrets.test.mjs"));

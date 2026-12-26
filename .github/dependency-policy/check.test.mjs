@@ -152,3 +152,12 @@ test('Python tools, remote pre-commit hooks and pinned Rust toolchains require c
     assert.match(coverageErrors(config(update(ecosystem, '/empty')), surfaces).join('\n'), /no updatable dependencies/);
   }
 });
+
+test('independent Cargo workspaces with tracked locks require coverage before their first dependency', () => {
+  const surfaces = detect({
+    'demo/Cargo.toml': '[package]\nname = "demo"\n[workspace]\n',
+    'demo/Cargo.lock': 'version = 4\n',
+  });
+  assert.match(coverageErrors(config(), surfaces).join('\n'), /Missing cargo coverage for demo/);
+  assert.deepEqual(coverageErrors(config(update('cargo', '/demo')), surfaces), []);
+});

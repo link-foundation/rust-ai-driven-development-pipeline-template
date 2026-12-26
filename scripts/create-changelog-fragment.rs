@@ -8,8 +8,8 @@
 //!
 //! ```cargo
 //! [dependencies]
-//! time = { version = "0.3", features = ["formatting", "macros"] }
-//! getrandom = "0.4.3"
+//! time = { version = "0.3.55", features = ["formatting", "macros"] }
+//! getrandom = "0.4.4"
 //! ```
 
 use time::OffsetDateTime;

@@ -65,11 +65,11 @@ jobs:
             "$RUNNER_TEMP/javascript-first-tools/"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.1'
 
       # npm is the package-manager bootstrap; its release bundles its dependencies.
       - name: Use current npm
-        run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
+        run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
       - name: Validate candidate provenance before checkout
         id: provenance
         env:
