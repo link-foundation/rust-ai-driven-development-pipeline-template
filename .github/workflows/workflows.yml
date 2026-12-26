@@ -145,7 +145,7 @@ jobs:
       #   pipx run zizmor==1.32.0 --config .github/zizmor.yml --persona pedantic --min-severity high --min-confidence high .
       # Scan the repository, including Dependabot and actions outside .github.
       # Future Dependabot configs need cooldown: {default-days: 7} per ecosystem.
-      - uses: zizmorcore/zizmor-action@v0.8.1
+      - uses: zizmorcore/zizmor-action@v0.9.2
         with:
           inputs: .
           advanced-security: false
@@ -166,7 +166,7 @@ jobs:
       # reintroduces a mutable image reference.
       - name: Audit for pedantic-only high-severity findings
         timeout-minutes: 10
-        uses: zizmorcore/zizmor-action@v0.8.1
+        uses: zizmorcore/zizmor-action@v0.9.2
         with:
           inputs: .
           advanced-security: false
