@@ -3,6 +3,7 @@
 // archive bytes. crates.io authenticates/scopes it before reading that length;
 // reaching exactly that error proves token scope without publishing a version.
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 
 export function publishProbeBody(packageName) {
@@ -19,13 +20,25 @@ export async function checkCratePublisher({ packageName, token, api = 'https://c
     return { verdict: 'denied', message: 'missing crate name or publish credential' };
   }
   try {
-    const response = await fetchImpl(`${api}/api/v1/crates/new`, {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const probe = () => fetchImpl(`${api}/api/v1/crates/new`, {
       method: 'PUT',
       headers: { authorization: token, 'content-type': 'application/octet-stream',
         'user-agent': 'release-preflight (rust-ai-driven-development-pipeline-template)' },
       body: publishProbeBody(packageName),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
+    let response = await probe();
+    if (response.status === 429) {
+      // Share one deadline across both attempts. Never retry before Retry-After.
+      const retry = response.headers?.get('retry-after') ?? '2';
+      const waitMs = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+      if (waitMs >= 0 && waitMs < timeoutMs) {
+        await response.body?.cancel();
+        await delay(waitMs, undefined, { signal });
+        response = await probe();
+      }
+    }
     if (response.status === 400) {
       const result = await response.json();
       if (result.errors?.length === 1 && result.errors[0].detail === 'invalid tarball length') {
