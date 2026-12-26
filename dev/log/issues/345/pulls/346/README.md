@@ -85,3 +85,14 @@ The local debug adapter is still needed. Reports with reproductions cover
 [winapi-util](https://github.com/BurntSushi/winapi-util/issues/30#issuecomment-8098653620).
 See also the [existing upstream reports](../../../247/pulls/248/research.md)
 for the workflow adapters and retries.
+
+## Follow-up on b4f9d5c
+
+[Pre-commit job 160728165219](https://github.com/link-foundation/rust-ai-driven-development-pipeline-template/actions/runs/51984441237/job/160728165219)
+failed at combined log lines 253–258. The publication commit 3b093bc added
+a 576 KiB solve log and a 1912 KiB transcript. Both reproduced locally with
+`pre-commit run check-added-large-files --all-files`. Pipeline Status propagated
+that failure. The other five workflows passed. Keep the curated evidence here
+and leave raw session directories untracked. The existing all-files hook still
+enforces 500 KiB. A publisher using forced staging can override ignore rules,
+as reported in [hive-mind #4448](https://github.com/link-assistant/hive-mind/issues/4448).
