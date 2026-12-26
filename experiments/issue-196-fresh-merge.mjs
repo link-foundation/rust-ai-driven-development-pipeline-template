@@ -32,6 +32,13 @@ for (const mixed of [false, true]) {
       assert.equal(existsSync(join(clone, '.git/rust-check-ran')), !mixed);
       assert.equal(git(clone, ['rev-parse', 'HEAD']), head, 'restore original revision');
       assert.equal(git(clone, ['branch', '--show-current']), 'feature', 'restore original branch');
+      if (!mixed) {
+        const failing = spawnSync('bash', [script], { cwd: clone, encoding: 'utf8',
+          env: { ...process.env, GITHUB_BASE_REF: 'main', FRESH_MERGE_CHECKS: 'false' } });
+        assert.equal(failing.status, 1);
+        assert.match(failing.stdout, /::error::Checks failed on the simulated merge/);
+        assert.doesNotMatch(failing.stdout, /semantic merge conflict|pull request head/i);
+      }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 }

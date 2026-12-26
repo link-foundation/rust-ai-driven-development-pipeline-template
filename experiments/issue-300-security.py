@@ -106,6 +106,7 @@ class SecurityRouting(unittest.TestCase):
         cases = {
             "dev/log/repro/.gitkeep": set(), "docs/file.md": set(), "experiments/probe.rs": set(),
             "src/lib.rs": {"rust"}, "examples/package/Cargo.lock": {"cargo", "rust", "graph"},
+            "scripts/collect-changelog.rs": {"rust", "cargo"}, "scripts/audit-script-dependencies.py": {"cargo"},
             ".github/workflows/links.yml": {"actions"}, ".github/actions/thing/action.yml": {"actions"},
             ".github/codeql/codeql-config.yml": {"actions", "rust"},
             ".github/dependency-policy/package-lock.json": {"npm", "graph"},

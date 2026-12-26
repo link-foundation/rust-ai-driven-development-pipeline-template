@@ -59,8 +59,10 @@ fn manifest_merge_publishes_and_verifies_both_platforms() {
     assert!(merge.contains("docker buildx imagetools create"));
     assert!(merge.contains("${DOCKERHUB_IMAGE}:latest"));
     assert!(merge.contains("${DOCKERHUB_IMAGE}:${RELEASE_VERSION}"));
-    assert!(merge.contains("linux/amd64"));
-    assert!(merge.contains("linux/arm64"));
+    assert!(merge.contains("bash scripts/verify-manifest.sh"));
+    let verify = include_str!("../../../scripts/verify-manifest.sh");
+    assert!(verify.contains("linux/amd64"));
+    assert!(verify.contains("linux/arm64"));
 }
 
 #[test]

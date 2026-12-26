@@ -38,7 +38,7 @@ FAKE_GH = textwrap.dedent('''\
     if state.get('api_fails'):
         sys.stderr.write('HTTP 403: Resource not accessible by integration\\n'); sys.exit(1)
     if '/attempts/' in path:
-        out = [{'jobs': state['jobs']}] if '--slurp' in args else {'jobs': state['jobs']}
+        out = state.get('job_pages', [{'jobs': state['jobs']}])
     elif path.startswith('repos/owner/repo/check-runs/'):
         annotations = state['annotations'].get(path.split('/')[4], [])
         page_size = 100 if '?per_page=100' in path else 30
@@ -48,7 +48,7 @@ FAKE_GH = textwrap.dedent('''\
                 for page in pages:
                     print(json.dumps(page))
                 sys.exit(0)
-            out = pages
+            out = state.get('annotation_pages', pages)
         else:
             out = [pages[0]] if '--slurp' in args else pages[0]
     elif '/actions/workflows/' in path:
@@ -146,6 +146,31 @@ class UnacquiredJobs(unittest.TestCase):
         self.assertIn('::warning title=Hosted runner not acquired::Build macos-arm64 (attempt 1)', p.stdout)
         self.assertEqual(self.reruns(), [['run', 'rerun', str(RUN_ID), '--failed', '--repo', REPO]])
         self.assertTrue(any('attempts/1/jobs' in ' '.join(c) for c in self.calls()))
+
+    def test_mixed_failures_block_the_write_unless_the_gate_explains_it(self):
+        gate = job(9, 'Pipeline Status', 'failure', steps=3, runner='ubuntu')
+        diagnostic = {'title': 'Hosted runner not acquired',
+                      'message': 'Build macos-arm64. GitHub could not provide a runner'}
+        for other, evidence, count in [(REAL_FAILURE, [], 0), (SUPERSEDED_QUEUED, [], 0),
+                                       (gate, [], 0), (gate, [diagnostic], 1)]:
+            self.log.write_text('')
+            self.serve([UNACQUIRED, other], {'1': [{'message': NOT_ACQUIRED}], '9': evidence})
+            result = self.unacquired_jobs('rerun')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(self.reruns()), count, result.stdout)
+
+    def test_missing_pages_are_not_empty_results(self):
+        for key, invalid, empty in [('job_pages', [[], [{}], [{'jobs': [1]}]], [{'jobs': []}]),
+                                    ('annotation_pages', [[], [{}], [[1]]], [[]])]:
+            for pages in [*invalid, empty]:
+                self.serve([UNACQUIRED], {}, **{key: pages})
+                report = self.unacquired_jobs('list')
+                self.assertEqual(report.returncode, 0)
+                self.assertEqual('Could not inspect' in report.stderr, pages != empty)
+                result = self.unacquired_jobs('rerun')
+                self.assertEqual(result.returncode, int(pages != empty), result.stderr)
+                self.assertNotIn('every job reached', result.stdout)
+                self.assertEqual(self.reruns(), [])
 
     def test_second_attempt_is_still_rerun(self):
         self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED}]})

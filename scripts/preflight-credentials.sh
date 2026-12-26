@@ -14,8 +14,7 @@
 # PREFLIGHT_MODE:
 #   release -- push to main / manual instant release. A refused credential
 #              fails the run here, before the matrix spends a minute.
-#   report  -- pull requests, where a fork legitimately has no publishing
-#              secrets. The same probes run and annotate, but never block.
+#   report  -- advisory local diagnostics only. Pull requests use offline fixtures.
 #
 # Rules each caller depends on (each is a defect if dropped):
 #   1. Report every failure, not the first -- no probe aborts the script.
@@ -280,7 +279,7 @@ if [ "$n_fail" -gt 0 ]; then
   fi
   emit_annotations warning "$failures"
   append_summary failed
-  printf 'Report mode: the failures above are advisory -- pull requests may come from forks without publishing secrets.\n'
+  printf 'Report mode: the failures above are advisory.\n'
   exit 0
 fi
 

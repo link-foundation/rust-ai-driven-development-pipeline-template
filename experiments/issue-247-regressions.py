@@ -2,6 +2,8 @@
 """Reproduce the duplicate-lock regression using Cargo's actual parser."""
 from pathlib import Path
 import os
+import runpy
+from unittest.mock import patch
 import subprocess
 import tempfile
 import unittest
@@ -17,6 +19,24 @@ def metadata(manifest):
 
 
 class DependencyRegressions(unittest.TestCase):
+    def test_embedded_audit_resolves_separate_graphs_and_retains_failure(self):
+        audit = runpy.run_path(str(ROOT / 'scripts/audit-script-dependencies.py'))['audit']
+        resolved = []
+
+        def cargo(args, cwd, **options):
+            if args == ['cargo', 'generate-lockfile']:
+                self.assertTrue(options['check'])
+                resolved.append((cwd / 'Cargo.toml').read_text())
+            else:
+                self.assertEqual(args, ['cargo', 'audit', '--deny', 'warnings'])
+            return subprocess.CompletedProcess(args, int(len(resolved) == 1))
+
+        with patch.object(subprocess, 'run', side_effect=cargo):
+            self.assertEqual(audit(ROOT / 'scripts'), 1)
+        self.assertGreater(len(resolved), 1)
+        self.assertNotIn('chrono', ''.join(resolved))
+        self.assertIn('time = ', ''.join(resolved))
+
     def test_production_only_path_helpers_have_their_dependencies(self):
         # These scripts include rust-paths.rs only outside cfg(test). Building
         # their test harnesses alone cannot catch a missing regex dependency.

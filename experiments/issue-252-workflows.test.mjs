@@ -425,19 +425,115 @@ test('raw transport retries from an empty directory and fails closed before extr
   }
 });
 
-test('pedantic audit overrides inherited pipx directories and propagates findings', (t) => {
+test('both online audits enforce findings without pipx bootstrap', () => {
+  const steps = jobs('workflows').zizmor.steps;
+  assert.ok(!steps.some(s => s.run?.includes('pipx')));
+  const audits = steps.filter(s => s.uses === 'zizmorcore/zizmor-action@v0.8.1');
+  assert.equal(audits.length, 2);
+  for (const step of audits) {
+    assert.equal(step['continue-on-error'], undefined);
+    assert.equal(step.with.inputs, '.');
+    assert.equal(step.with.config, '.github/zizmor.yml');
+    assert.equal(step.with.version, '1.32.0');
+    assert.equal(step.with.annotations, true);
+    assert.equal(step.with['advanced-security'], false);
+    assert.equal(step.with['online-audits'] ?? true, true);
+  }
+  assert.equal(audits[0].with['min-confidence'], 'low');
+  assert.equal(audits[1]['timeout-minutes'], 10);
+  assert.equal(audits[1].with.persona, 'pedantic');
+  assert.equal(audits[1].with['min-severity'], 'high');
+  assert.equal(audits[1].with['min-confidence'], 'high');
+});
+
+test('release preflight and desktop resolution restrict credentialed work to trusted events', () => {
+  const release = jobs('release');
+  const guard = release['release-preflight'].if;
+  assert.match(guard, /needs\.javascript-first\.result == 'success'/);
+  assert.match(guard, /tested-sha == github\.sha/);
+  assert.match(guard, /github\.event\.repository\.default_branch\) &&\s*\(github.event_name == 'push' \|\|/);
+  assert.match(guard, /github.event_name == 'workflow_dispatch' && github.event.inputs.release_mode == 'instant'/);
+  assert.doesNotMatch(guard, /pull_request/);
+  for (const name of ['release', 'desktop-release', 'javascript-first-example', 'links',
+    'rerun-infrastructure-failures', 'security', 'workflows']) {
+    const inventory = jobs(name);
+    assert.deepEqual(inventory['pipeline-status'].needs.toSorted(),
+      Object.keys(inventory).filter(job => job !== 'pipeline-status').sort(), name);
+  }
+  const desktop = jobs('desktop-release').resolve.if;
+  for (const condition of ["conclusion == 'success'", 'head_repository.full_name == github.repository',
+    'head_branch == github.event.repository.default_branch', "event == 'push'", "event == 'workflow_dispatch'"]) {
+    assert.ok(desktop.includes(condition));
+  }
+  assert.doesNotMatch(desktop, /pull_request/);
+});
+
+test('Lychee only restores within the UTC day and saves a unique entry', () => {
+  const steps = Object.values(jobs('links')).flatMap(job => job.steps ?? []);
+  const cache = steps.find(s => s.id === 'cache-1').with;
+  assert.match(steps.find(s => s.id === 'cache-day').run, /date -u \+%F/);
+  assert.match(cache['restore-keys'], /steps\.cache-day\.outputs\.day }}-$/);
+  assert.ok(cache.key.startsWith(cache['restore-keys']));
+  assert.match(cache.key, /github\.run_id .*github\.run_attempt/);
+  assert.match(JSON.stringify(steps), /--max-cache-age 1d/);
+});
+
+test('empty or malformed needs cannot produce a passing status', () => {
+  for (const [needs, expected] of [[{}, 1], [[], 1], [{ '': { result: 'failure' } }, 1],
+    [{ 'invalid.id': { result: 'success' } }, 1],
+    [{ build: { result: 'success' }, optional: { result: 'skipped' } }, 0]]) {
+    const result = bash('bash scripts/check-pipeline-status.sh', process.cwd(), { NEEDS_JSON: JSON.stringify(needs) });
+    assert.equal(result.status, expected, result.stderr);
+  }
+});
+
+test('only real, distinct image descriptors count on both published tags', () => {
+  const image = (architecture, digit) => ({
+    mediaType: 'application/vnd.oci.image.manifest.v1+json', size: 525,
+    platform: { os: 'linux', architecture, variant: 'v8' }, digest: 'sha256:' + digit.repeat(64),
+  });
+  const amd = image('amd64', 'a');
+  const arm = image('arm64', 'b');
+  const index = manifests => JSON.stringify({ schemaVersion: 2, manifests });
+  const valid = index([amd, arm]);
+  const step = jobs('release')['docker-merge-manifest'].steps.find(s => s.name === 'Verify manifest platforms');
+  const run = (version, latest, error = 0) => bash(`docker() {
+    [[ "$*" == "buildx imagetools inspect --raw example:1" ]] && { echo "$VERSION"; return 0; }
+    [[ "$*" == "buildx imagetools inspect --raw example:latest" ]] || return 2
+    echo "$LATEST"; return "$ERROR"
+  }
+  export -f docker
+  ${step.run}`, process.cwd(), { DOCKERHUB_IMAGE: 'example', RELEASE_VERSION: '1',
+    VERSION: version, LATEST: latest, ERROR: String(error) });
+  assert.equal(run(valid, valid).status, 0);
+  assert.notEqual(run(valid, valid, 1).status, 0);
+  for (const invalid of ['invalid', valid + valid, index([amd]),
+    index([{ ...amd, annotations: { sourcePlatform: 'linux/arm64' } }]),
+    ...[{ digest: undefined }, { digest: amd.digest }, { artifactType: 'example' },
+      { mediaType: 'artifact' }, { annotations: { 'vnd.docker.reference.type': 'attestation-manifest' } }]
+      .map(change => index([amd, { ...arm, ...change }]))]) {
+    assert.notEqual(run(invalid, valid).status, 0);
+    assert.notEqual(run(valid, invalid).status, 0);
+  }
+});
+
+test('desktop release requires a direct tag or matching first parent and readable assets', (t) => {
   const cwd = fixture(t);
-  const audit = jobs('workflows').zizmor.steps.find(s => s.run?.includes('pipx run'));
-  const env = {};
-  for (const key of ['PIPX_HOME', 'PIPX_SHARED_LIBS', 'PIPX_BIN_DIR']) {
-    env[key] = audit.env[key].replace('${{ runner.temp }}', cwd);
-    assert.ok(env[key].startsWith(cwd + '/zizmor-pipx'));
-  }
-  const result = bash(`pipx() {
-    mkdir -p "$PIPX_HOME" "$PIPX_SHARED_LIBS" "$PIPX_BIN_DIR"
-    [[ "$2" == zizmor==1.32.0 ]] || return 2
-    return 17
-  }
-  ${audit.run}`, cwd, env);
-  assert.equal(result.status, 17);
+  const gh = join(cwd, 'gh');
+  writeFileSync(gh, `#!/bin/bash
+case "$*" in
+  api*tags*) echo "$DIRECT" ;;
+  api*commits*) echo "$PARENT" ;;
+  *--json*assets*) echo "$ASSETS"; exit "$STATUS" ;;
+  *) echo rust_v1.2.3 ;;
+esac
+`, { mode: 0o755 });
+  const resolve = (env) => bash(': > "$GITHUB_OUTPUT"; bash scripts/desktop-release-resolve.sh && cat "$GITHUB_OUTPUT"', process.cwd(), {
+    EVENT: 'workflow_run', WORKFLOW_RUN_HEAD_SHA: 'abc', REPO: 'example/project',
+    GH_BIN: gh, STATUS: '0', PARENT: 'abc', ASSETS: 'SHA256SUMS.txt', GITHUB_OUTPUT: join(cwd, 'output'), ...env });
+  assert.match(resolve({}).stdout, /should_build=true/);
+  assert.match(resolve({ PARENT: 'other' }).stdout, /should_build=false/);
+  assert.match(resolve({ DIRECT: 'rust_v2.0.0', PARENT: 'other' }).stdout, /tag=rust_v2.0.0\nshould_build=true/);
+  assert.match(resolve({ ASSETS: 'SHA256SUMS.txt\nBUILD-PROVENANCE.txt' }).stdout, /should_build=false/);
+  assert.notEqual(resolve({ STATUS: '1' }).status, 0);
 });

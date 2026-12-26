@@ -74,7 +74,7 @@ test('active workflows cache Cargo dependencies, save only on main push misses, 
   assert.equal(saves, 6);
   const links = readFileSync('.github/workflows/links.yml', 'utf8');
   assert.match(links, /schedule:\n    - cron: '41 5 \* \* 1'/);
-  assert.doesNotMatch(links, /^\s*(?:key|restore-keys):.*github\.run_id/m);
+  assert.doesNotMatch(links, /^\s*restore-keys:.*github\.run_id/m);
   assert.match(links, /if: steps.lychee.outputs.exit_code == '2'/);
   assert.match(links, /\(steps.lychee.outputs.exit_code != '2' \|\| steps.recheck.outputs.all_recovered != 'true'\)/);
 });

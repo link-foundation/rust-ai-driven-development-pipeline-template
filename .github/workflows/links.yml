@@ -66,13 +66,17 @@ jobs:
       - name: Test link re-check
         run: node --test scripts/recheck-broken-links.test.mjs
 
+      - name: Scope link cache to the UTC day
+        id: cache-day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Restore lychee cache
         id: cache-1
         uses: actions/cache/restore@v6
         with:
           path: .lycheecache
-          key: lychee-${{ runner.os }}-v2-${{ hashFiles('**/*.md', '**/*.html', 'lychee.toml', '.lycheeignore') }}
-          restore-keys: lychee-${{ runner.os }}-v2-
+          key: lychee-${{ runner.os }}-v2-${{ steps.cache-day.outputs.day }}-${{ hashFiles('**/*.md', '**/*.html', 'lychee.toml', '.lycheeignore') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: lychee-${{ runner.os }}-v2-${{ steps.cache-day.outputs.day }}-
 
       - name: Check links with lychee
         id: lychee

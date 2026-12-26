@@ -48,12 +48,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/prepare-audit-source.sh
 
-      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-audit@0.23.0
 
       - name: Validate locked dependency graph
         run: cargo metadata --locked --format-version 1 --manifest-path "$RUNNER_TEMP/audited-source/Cargo.toml" > /dev/null
+
+      - name: Audit embedded Rust script dependencies
+        run: python3 scripts/audit-script-dependencies.py "$RUNNER_TEMP/audited-source/scripts"
 
       - name: Audit committed Cargo.lock files
         # Unmaintained, unsound and yanked findings must fail the audit.
@@ -95,6 +98,18 @@ jobs:
       - name: Use current npm
         run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
       - *prepare-source
+      - name: Compare locked scanner with current Secretlint releases
+        if: github.event_name == 'schedule'
+        working-directory: ${{ runner.temp }}/audited-source/.github/secretlint
+        run: |
+          for package in @secretlint/core @secretlint/source-creator; do
+            installed="$(node -p 'require("./package-lock.json").packages["node_modules/" + process.argv[1]].version' "$package")"
+            latest="$(npm view "$package" version)"
+            if [[ "$installed" != "$latest" ]]; then
+              echo "::warning::Review $package $latest against locked $installed and run the tracked evidence tests."
+            fi
+          done
+
       - name: Audit committed npm lockfiles
         shell: bash
         working-directory: ${{ runner.temp }}/audited-source

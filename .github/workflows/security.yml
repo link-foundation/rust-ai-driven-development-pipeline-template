@@ -26,6 +26,7 @@ on:
       - '.github/actions/**'
       - '.github/codeql/**'
       - '.github/dependabot.yml'
+      - 'scripts/audit-script-dependencies.py'
       - 'scripts/check-codeql-results.*'
       - 'scripts/check-dependency-graph.sh'
       - 'scripts/check-pipeline-status.sh'

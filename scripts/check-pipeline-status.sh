@@ -27,9 +27,13 @@ run_is_superseded() {
 
 select_by_result() {
   NEEDS_JSON="$NEEDS_JSON" WANT_RESULT="$1" python3 -c '
-import json, os
+import json, os, re
 needs = json.loads(os.environ["NEEDS_JSON"]); want = os.environ["WANT_RESULT"]
+if not isinstance(needs, dict) or not needs:
+    raise SystemExit("Expected a nonempty needs object")
 for name, value in needs.items():
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", name):
+        raise SystemExit("Invalid job ID in needs")
     result = (value or {}).get("result")
     if (result == "cancelled") if want == "cancelled" else (result not in ("success", "skipped", "cancelled")):
         print(name)
@@ -99,7 +103,7 @@ report_unacquired_jobs() {
   names="$(python3 "$SCRIPT_DIR/unacquired-jobs.py" list --repository "$GITHUB_REPOSITORY" \
     --run-id "$GITHUB_RUN_ID" --attempt "${GITHUB_RUN_ATTEMPT:-1}" || true)"
   [ -n "$names" ] || return 0
-  echo "::error title=Hosted runner not acquired::$(join_names "$names"). GitHub could not provide a runner, so no code ran in these jobs; rerun-infrastructure-failures.yml reruns them automatically, or run: gh run rerun ${GITHUB_RUN_ID} --failed --repo ${GITHUB_REPOSITORY}"
+  echo "::error title=Hosted runner not acquired::$(join_names "$names"). GitHub could not provide a runner, so no code ran in these jobs; rerun-infrastructure-failures.yml retries only confirmed infrastructure failures, or run: gh run rerun ${GITHUB_RUN_ID} --failed --repo ${GITHUB_REPOSITORY}"
 }
 
 [ "$VERBOSE" != "1" ] || trace "needs: $NEEDS_JSON"

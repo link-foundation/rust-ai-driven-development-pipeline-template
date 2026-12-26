@@ -58,6 +58,8 @@ def affected(paths):
                 or name in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain"}
                 or ".cargo" in parts.parts[:-1]):
             scanners.add("rust")
+        if path == "scripts/audit-script-dependencies.py" or (path.startswith("scripts/") and path.endswith(".rs")):
+            scanners.add("cargo")
         if name in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain"} or ".cargo" in parts.parts[:-1]:
             scanners.add("cargo")
         if name in {"package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc"}:

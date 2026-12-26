@@ -8,11 +8,11 @@
 //!
 //! ```cargo
 //! [dependencies]
-//! chrono = "0.4.45"
+//! time = { version = "0.3", features = ["formatting", "macros"] }
 //! getrandom = "0.4.3"
 //! ```
 
-use chrono::Utc;
+use time::OffsetDateTime;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -70,8 +70,11 @@ fn get_category(bump_type: &str) -> &'static str {
     }
 }
 
-fn generate_timestamp() -> String {
-    Utc::now().format("%Y%m%d%H%M%S").to_string()
+fn generate_timestamp(now: OffsetDateTime) -> String {
+    now.format(time::macros::format_description!(
+        "[year][month][day][hour][minute][second]"
+    ))
+    .expect("numeric date and time always format")
 }
 
 fn generate_stop_commands_token() -> Result<String, String> {
@@ -120,7 +123,7 @@ fn main() {
 
     let rust_root = get_rust_root();
     let changelog_dir = get_changelog_dir(&rust_root);
-    let timestamp = generate_timestamp();
+    let timestamp = generate_timestamp(OffsetDateTime::now_utc());
     let fragment_file = format!("{}/{}-manual-{}.md", changelog_dir, timestamp, bump_type);
 
     // Determine changelog category based on bump type
@@ -162,6 +165,13 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Barrier;
     use std::thread;
+
+    #[test]
+    fn utc_fragment_timestamp_is_zero_padded() {
+        let now = time::macros::datetime!(2024-02-29 03:04:05 UTC);
+        assert_eq!(generate_timestamp(now), "20240229030405");
+        assert_eq!(now.date().to_string(), "2024-02-29");
+    }
 
     struct TestDirectory(PathBuf);
 

@@ -54,18 +54,31 @@ def gh_json(*args):
 def never_started(job):
     """Structural signal: a finished job with no runner and no steps."""
     return (job.get('conclusion') in ('cancelled', 'failure')
-            and not (job.get('runner_name') or '')
-            and not job.get('steps'))
+            and job['runner_name'] in ('', None)
+            and job['steps'] == [])
 
 
-def unacquired(jobs, annotations):
-    """Names of jobs that never started and carry the "not acquired" annotation.
+def unacquired(jobs, annotations, *, report_only=False):
+    """Keep all confirmed names for reporting, but refuse a mixed retry."""
+    missing = [job for job in jobs if never_started(job)
+               and any(NOT_ACQUIRED in message for message in annotations.get(job['id'], []))]
+    names = [job['name'] for job in missing]
+    if report_only or not names:
+        return names
 
-    `annotations` maps a job id to the messages of its check-run annotations.
-    """
-    return [job['name'] for job in jobs
-            if never_started(job)
-            and any(NOT_ACQUIRED in message for message in annotations.get(job['id'], []))]
+    # --failed retries the whole attempt. Only the gate's own diagnostic
+    # naming all missing runners explains an otherwise failed status job.
+    diagnostic = ', '.join(names) + '. GitHub could not provide a runner'
+    for job in jobs:
+        if job in missing or job['conclusion'] in ('success', 'skipped'):
+            continue
+        if job['name'] == 'Pipeline Status' and job['conclusion'] == 'failure' and any(
+            message.startswith(diagnostic) for message in annotations.get(job['id'], [])
+        ):
+            continue
+        trace(f"Blocking mixed retry because of {job['name']}")
+        return None
+    return names
 
 
 def decide(names, attempt, newest, max_attempts=MAX_ATTEMPTS):
@@ -77,22 +90,42 @@ def decide(names, attempt, newest, max_attempts=MAX_ATTEMPTS):
     return 'rerun' if attempt < max_attempts else 'give-up'
 
 
-def fetch_unacquired(repository, run_id, attempt):
+def page_items(pages, field=None):
+    if not isinstance(pages, list) or not pages:
+        raise ValueError(f"Missing {field or 'annotation'} pages")
+    for page in pages:
+        if field:
+            if not isinstance(page, dict) or field not in page:
+                raise ValueError(f"Missing {field} field")
+            page = page[field]
+        if not isinstance(page, list) or not all(isinstance(item, dict) for item in page):
+            raise ValueError(f"Invalid {field or 'annotation'} page")
+        yield from page
+
+
+def fetch_unacquired(repository, run_id, attempt, *, recovery=False):
     pages = gh_json('api', '--paginate', '--slurp',
                     f'repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
-    jobs = [job for page in pages or [] for job in page.get('jobs', [])]
+    jobs = list(page_items(pages, 'jobs'))
+    if any(page.get('total_count', len(jobs)) != len(jobs) for page in pages):
+        raise ValueError('Incomplete job pages')
     annotations = {}
     for job in jobs:
-        if never_started(job):
+        if never_started(job) or (recovery and job['name'] == 'Pipeline Status'
+                                  and job['conclusion'] == 'failure'):
             annotation_pages = gh_json(
                 'api', '--paginate', '--slurp',
                 f"repos/{repository}/check-runs/{job['id']}/annotations?per_page=100",
             )
-            annotations[job['id']] = [
-                item.get('message', '') for page in annotation_pages or [] for item in page
-            ]
-            trace(f"{job['name']}: {annotations[job['id']]}")
-    return unacquired(jobs, annotations)
+            messages = []
+            for item in page_items(annotation_pages):
+                if not isinstance(item.get('message'), str):
+                    raise ValueError('Missing annotation message')
+                if never_started(job) or item.get('title') == 'Hosted runner not acquired':
+                    messages.append(item['message'])
+            annotations[job['id']] = messages
+            trace(f"{job['name']}: {messages}")
+    return unacquired(jobs, annotations, report_only=not recovery)
 
 
 def is_newest_run(repository, run_id):
@@ -123,14 +156,17 @@ def command_list(options):
 
 
 def command_rerun(options):
-    names = fetch_unacquired(options.repository, options.run_id, options.attempt)
+    names = fetch_unacquired(options.repository, options.run_id, options.attempt, recovery=True)
+    if names is None:
+        print("Unrelated or unexplained failure in this attempt; leaving the run as it is.")
+        return 0
     newest = bool(names) and is_newest_run(options.repository, options.run_id)
     verdict = decide(names, options.attempt, newest, options.max_attempts)
     listed = ', '.join(names)
     manual = f'gh run rerun {options.run_id} --failed --repo {options.repository}'
     if verdict == 'nothing':
-        print(f'Attempt {options.attempt}: every job reached a runner, so the failure is not '
-              'infrastructure; leaving the run as it is.')
+        print(f'Attempt {options.attempt}: no hosted runner acquisition failure was confirmed; '
+              'leaving the run as it is.')
     elif verdict == 'superseded':
         print(f'::notice title=Hosted runner not acquired::{listed} (attempt {options.attempt}); '
               'a newer run of this workflow exists for the same branch, so this run is not rerun.')

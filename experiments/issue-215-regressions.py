@@ -81,7 +81,7 @@ class PipelineRegressions(unittest.TestCase):
         self.assertIn('shellcheck-py==0.11.0.1', job(workflows, 'shellcheck'))
         self.assertIn('- shellcheck', job(workflows, 'pipeline-status'))
         pedantic = workflows.split('- name: Audit for pedantic-only')[1].split('\n  workflow-tools:')[0]
-        self.assertIn('GH_TOKEN: ${{ github.token }}', pedantic)
+        self.assertIn('token: ${{ github.token }}', pedantic)
         self.assertIn('dependency-graph', job((WORKFLOWS / 'security.yml').read_text(), 'dependency-review'))
 
     def test_multiline_merge_commands_run_on_merged_tree_and_restore_head(self):
