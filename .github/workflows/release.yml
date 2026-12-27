@@ -137,7 +137,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -235,7 +235,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -269,7 +269,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -300,11 +300,11 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.1'
 
       # npm is the package-manager bootstrap; its release bundles its dependencies.
       - name: Use current npm
-        run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
+        run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
 
       - name: Install locked secretlint
         # The locked Secretlint core includes the recommended rules.
@@ -351,7 +351,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       # Keep dependency downloads separate from compiler outputs. Whole target
@@ -460,7 +460,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -505,7 +505,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Install rust-script
@@ -605,7 +605,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-26, windows-2025]
-        toolchain: ['1.100.0']
+        toolchain: ['1.101.0']
         include:
           - os: ubuntu-24.04
             toolchain: '1.85.0'
@@ -704,7 +704,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -722,11 +722,11 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.15.1
 
       # npm is the package-manager bootstrap; its release bundles its dependencies.
       - name: Use current npm
-        run: npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
+        run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund # zizmor: ignore[adhoc-packages]
 
       - name: Install locked workflow parsers
         run: bash scripts/retry-npm.sh npm ci --prefix .github/dependency-policy --ignore-scripts
@@ -778,7 +778,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           components: llvm-tools-preview
 
       - name: Cache cargo registry
@@ -797,7 +797,7 @@ jobs:
         with:
           # The `cargo-llvm-cov` ref is what supplied the tool name; once
           # pinned to a hash the input has to be restated explicitly.
-          tool: cargo-llvm-cov@0.9.1
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Generate code coverage
         env:
@@ -808,7 +808,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: env.CODECOV_TOKEN != ''
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ env.CODECOV_TOKEN }}
           files: lcov.info
@@ -850,7 +850,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -943,7 +943,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -1159,7 +1159,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -1457,7 +1457,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Install rust-script
         run: ./scripts/install-rust-script.sh
@@ -1527,7 +1527,7 @@ jobs:
         with:
           # The `stable` ref is what supplied the action's default toolchain;
           # once pinned to a hash the input has to be restated explicitly.
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Build documentation
         # Defense in depth: same fail-closed flags as the lint job's gate.

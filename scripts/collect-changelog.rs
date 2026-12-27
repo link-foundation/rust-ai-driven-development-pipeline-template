@@ -12,8 +12,8 @@
 //!
 //! ```cargo
 //! [dependencies]
-//! regex = "1.13.1"
-//! time = "0.3"
+//! regex = "1.13.2"
+//! time = "0.3.55"
 //! ```
 
 use time::OffsetDateTime;

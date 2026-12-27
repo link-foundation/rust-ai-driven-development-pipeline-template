@@ -428,13 +428,13 @@ test('raw transport retries from an empty directory and fails closed before extr
 test('both online audits enforce findings without pipx bootstrap', () => {
   const steps = jobs('workflows').zizmor.steps;
   assert.ok(!steps.some(s => s.run?.includes('pipx')));
-  const audits = steps.filter(s => s.uses === 'zizmorcore/zizmor-action@v0.8.1');
+  const audits = steps.filter(s => s.uses === 'zizmorcore/zizmor-action@v0.9.2');
   assert.equal(audits.length, 2);
   for (const step of audits) {
     assert.equal(step['continue-on-error'], undefined);
     assert.equal(step.with.inputs, '.');
     assert.equal(step.with.config, '.github/zizmor.yml');
-    assert.equal(step.with.version, '1.32.0');
+    assert.equal(step.with.version, '1.33.1');
     assert.equal(step.with.annotations, true);
     assert.equal(step.with['advanced-security'], false);
     assert.equal(step.with['online-audits'] ?? true, true);
@@ -536,4 +536,24 @@ esac
   assert.match(resolve({ DIRECT: 'rust_v2.0.0', PARENT: 'other' }).stdout, /tag=rust_v2.0.0\nshould_build=true/);
   assert.match(resolve({ ASSETS: 'SHA256SUMS.txt\nBUILD-PROVENANCE.txt' }).stdout, /should_build=false/);
   assert.notEqual(resolve({ STATUS: '1' }).status, 0);
+});
+
+test('only generated solver transcripts use the separate size limit', () => {
+  const config = YAML.parse(readFileSync(new URL('../.pre-commit-config.yaml', import.meta.url), 'utf8'));
+  const sizes = config.repos.flatMap(repo => repo.hooks)
+    .filter(hook => hook.id === 'check-added-large-files');
+  const limits = path => sizes.filter(hook =>
+    (!hook.files || new RegExp(hook.files).test(path)) &&
+    (!hook.exclude || !new RegExp(hook.exclude).test(path))
+  ).map(hook => hook.args);
+  const id = '01a2b43f-c9f5-72f0-8217-ed421f293149';
+  const root = 'dev/log/issues/345/pulls/346/';
+  const session = root + 'sessions/' + id + '/';
+  for (const name of ['solve.log', 'codex-' + id + '.jsonl']) {
+    assert.deepEqual(limits(session + name), [['--enforce-all', '--maxkb=5120']]);
+  }
+  for (const path of ['src/main.rs', root + 'solve.log', session + 'metadata.json',
+    session + 'codex-00000000-0000-0000-0000-000000000000.jsonl', session + 'other.jsonl', session + 'nested/solve.log', session + 'solve.log.bak']) {
+    assert.deepEqual(limits(path), [['--enforce-all']]);
+  }
 });

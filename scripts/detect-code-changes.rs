@@ -40,7 +40,7 @@
 //!
 //! ```cargo
 //! [dependencies]
-//! regex = "1.13.1"
+//! regex = "1.13.2"
 //! serde_json = "1.0.157"
 //! ```
 
@@ -174,10 +174,10 @@ fn code_receipt(repo: &Path, run: &Value, event: &str) -> bool {
         "Cargo.lock Guard",
         "Lint and Format Check",
         "Release Script Tests",
-        "Test (ubuntu-24.04, Rust 1.100.0)",
+        "Test (ubuntu-24.04, Rust 1.101.0)",
         "Test (ubuntu-24.04, Rust 1.85.0)",
-        "Test (macos-26, Rust 1.100.0)",
-        "Test (windows-2025, Rust 1.100.0)",
+        "Test (macos-26, Rust 1.101.0)",
+        "Test (windows-2025, Rust 1.101.0)",
         "Code Coverage",
         "Docker Image Build Check",
         "Build Package",

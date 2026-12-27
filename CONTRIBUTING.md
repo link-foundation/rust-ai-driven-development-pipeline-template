@@ -20,14 +20,14 @@ Thank you for your interest in contributing! This document provides guidelines a
    ```
 
 The repository pins Rust in `rust-toolchain.toml`, Python in `.python-version`,
-and requires Node >=26.13.1 with npm >=12.2.2. The crate supports Rust >=1.85 (Rust 2024).
+and requires Node >=26.15.1 with npm >=12.2.3. The crate supports Rust >=1.85 (Rust 2024).
 
 3. **Install development tools**
 
    ```bash
    rustup component add rustfmt clippy
    ./scripts/install-rust-script.sh
-   npm install --global npm@12.2.2 --ignore-scripts
+   npm install --global npm@12.2.3 --ignore-scripts
    npm ci --prefix .github/dependency-policy --ignore-scripts
    ```
 

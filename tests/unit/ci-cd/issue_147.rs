@@ -100,9 +100,9 @@ fn rust_toolchain_is_hash_pinned_everywhere() {
 /// out of upstream history despite being valid full-length hashes.
 #[test]
 fn rust_toolchain_pin_uses_verified_master_history() {
-    // Verified against upstream master on 2026-11-14. Recheck ancestry when
+    // Verified against upstream master on 2026-12-26. Recheck ancestry when
     // updating: gh api repos/dtolnay/rust-toolchain/compare/<sha>...master
-    const VERIFIED_MASTER_COMMIT: &str = "683b588c487a69d01f6c6ddf40f036ff682cc2c8";
+    const VERIFIED_MASTER_COMMIT: &str = "d915a31d3cb64096b97269d1c7dd6373c82e7d31";
     for (name, body) in all_workflows() {
         for line in body.lines().filter(|line| {
             line.trim_start()

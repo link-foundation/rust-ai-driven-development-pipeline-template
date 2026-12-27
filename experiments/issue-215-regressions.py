@@ -78,7 +78,7 @@ class PipelineRegressions(unittest.TestCase):
         self.assertIn('path: .lycheecache', links)
         self.assertIn('uses: actions/upload-artifact@v7', links)
         workflows = (WORKFLOWS / 'workflows.yml').read_text()
-        self.assertIn('shellcheck-py==0.11.0.1', job(workflows, 'shellcheck'))
+        self.assertIn('shellcheck-py==0.12.0.1', job(workflows, 'shellcheck'))
         self.assertIn('- shellcheck', job(workflows, 'pipeline-status'))
         pedantic = workflows.split('- name: Audit for pedantic-only')[1].split('\n  workflow-tools:')[0]
         self.assertIn('token: ${{ github.token }}', pedantic)

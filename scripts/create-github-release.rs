@@ -8,7 +8,7 @@
 //!
 //! ```cargo
 //! [dependencies]
-//! regex = "1.13.1"
+//! regex = "1.13.2"
 //! serde_json = "1.0.157"
 //! ```
 

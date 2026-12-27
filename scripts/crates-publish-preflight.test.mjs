@@ -49,3 +49,26 @@ test('network and malformed JSON errors stay unknown without leaking secrets', a
     assert.ok(!result.message.includes('mock-credential'));
   }
 });
+
+test('a transient rate limit requires fresh confirmation and retries only once', async () => {
+  for (const status of [400, 429]) {
+    let calls = 0;
+    const result = await checkCratePublisher({ packageName: 'fixture', token: 'mock-credential',
+      fetchImpl: async () => ++calls === 1
+        ? new Response(null, { status: 429, headers: { 'Retry-After': '0' } })
+        : Response.json({ errors: [{ detail: 'invalid tarball length' }] }, { status }) });
+    assert.equal(calls, 2);
+    assert.equal(result.verdict, status === 400 ? 'verified' : 'unknown');
+  }
+});
+
+test('a retry outside the preflight budget stays unverified', async () => {
+  let calls = 0;
+  const result = await checkCratePublisher({ packageName: 'fixture', token: 'mock-credential',
+    fetchImpl: async () => {
+      calls++;
+      return new Response(null, { status: 429, headers: { 'Retry-After': '3600' } });
+    } });
+  assert.equal(calls, 1);
+  assert.equal(result.verdict, 'unknown');
+});

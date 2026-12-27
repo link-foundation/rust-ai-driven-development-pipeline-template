@@ -17,11 +17,11 @@
 //! standalone-script = []
 //!
 //! [dependencies]
-//! regex = "1.13.1"
-//! time = "0.3"
-//! ureq = "3.5.2"
+//! regex = "1.13.2"
+//! time = "0.3.55"
+//! ureq = "3.6.0"
 //! serde_json = "1.0.157"
-//! toml = "1.2.1"
+//! toml = "1.2.3"
 //! ```
 
 // Test harnesses replace main; the real build still denies unused helpers.

@@ -60,3 +60,6 @@ ci-logs/
 
 # Local installation of locked CI tooling
 **/node_modules/
+
+# Keep raw solver transcripts local. Commit the curated issue evidence.
+/dev/log/issues/*/pulls/*/sessions/
