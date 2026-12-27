@@ -82,6 +82,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [0.22.13] - 2026-12-27
+
+### Fixed
+- Restrict publication probes and desktop release selection to trusted events and verify both container tags.
+- Reject empty pipeline results, incomplete runner evidence and mixed failures during recovery.
+- Refresh CI tools, audit release script dependencies and distinguish expected package omissions from unexpected warnings.
+- Limit link cache reuse to the UTC day and report failed merge checks without guessing the cause.
+
+### Changed
+- Refresh Rust, Python, Node.js and container dependencies and track the independently locked example in Dependabot.
+
+### Fixed
+- Synchronize CI toolchain and scanner checks with the installed versions and remove a pipefail race in the manifest regression test.
 ## [0.22.12] - 2026-12-16
 
 ### Fixed
