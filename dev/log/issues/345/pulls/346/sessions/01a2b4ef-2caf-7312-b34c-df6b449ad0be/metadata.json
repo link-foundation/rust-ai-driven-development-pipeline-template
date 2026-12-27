@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 3,
+  "collectedAt": "2026-12-27T01:18:56.630Z",
+  "issueNumber": 345,
+  "prNumber": "346",
+  "branchName": "issue-345-872a85e5d14a",
+  "tool": "codex",
+  "sessionId": "01a2b4ef-2caf-7312-b34c-df6b449ad0be",
+  "rawCommand": "/home/box/.nvm/versions/node/v26.15.1/bin/node /home/box/.bun/install/global/node_modules/@link-assistant/hive-mind/src/cli/solve.mjs https://github.com/link-foundation/rust-ai-driven-development-pipeline-template/issues/345 --development-log --deep-analysis --update-all-dependencies --auto-merge --attach-logs --verbose --no-tool-check --disable-report-issue --language en",
+  "developmentLogDirectory": "./dev/log/issues/345/pulls/346",
+  "caseStudyDirectory": "./docs/case-studies/issue-345",
+  "artifacts": {
+    "solveLog": "./dev/log/issues/345/pulls/346/sessions/01a2b4ef-2caf-7312-b34c-df6b449ad0be/solve.log",
+    "solveLogRange": {
+      "startByte": 4576411,
+      "endByte": 6664079
+    },
+    "sessionFiles": [
+      "./dev/log/issues/345/pulls/346/sessions/01a2b4ef-2caf-7312-b34c-df6b449ad0be/codex-01a2b4ef-2caf-7312-b34c-df6b449ad0be.jsonl"
+    ]
+  }
+}
