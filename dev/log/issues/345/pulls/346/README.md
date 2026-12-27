@@ -112,3 +112,18 @@ sessions with room for growth. All other files retain the 500 KiB limit.
 Both checks enforce tracked files on every all-files run. The issue 252 workflow
 suite checks the boundary between these sets. Both hooks passed against the
 actual forced upload before removing it from the index.
+
+## Registry and CI recheck on 2026-12-27
+
+[Pipeline Status on fc83baa](https://github.com/link-foundation/rust-ai-driven-development-pipeline-template/actions/runs/52028082315/job/160881768851)
+identified a missing macOS runner at lines 301–302. GitHub recorded a cancelled
+job with no runner name. The [automatic retry](https://github.com/link-foundation/rust-ai-driven-development-pipeline-template/actions/runs/52028082315/attempts/2)
+passed on the same SHA. All six workflows succeeded. No gate change was needed.
+
+The [crates.io index](https://index.crates.io/pr/oc/proc-macro2) published
+proc-macro2 1.0.112 at 17:43 UTC on December 26, after the first snapshot.
+Cargo selected this patch at the existing Rust floor. The example still has
+no external crates. A fresh universal uv compile reproduced every Python pin
+and hash. npm outdated reported only the two documented weald constraints.
+The action releases still match, including CodeQL action v4.39.7 and the
+separately tagged bundle. Docker Hub's slim digest still matches the example.

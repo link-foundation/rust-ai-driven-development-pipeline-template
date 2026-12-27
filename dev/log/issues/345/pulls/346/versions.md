@@ -1,4 +1,4 @@
-# Package versions on 2026-12-26
+# Package versions on 2026-12-27
 
 Sources include crates.io max_stable_version, npm latest, PyPI project JSON and GitHub release tags. Multiple entries combine manifest floors and lock versions. The [action comparison](action-refs.txt) records each ref, latest release, release commit and equality check. All 22 checks matched. The Rust toolchain action uses upstream master as described below.
 
@@ -37,7 +37,7 @@ Sources include crates.io max_stable_version, npm latest, PyPI project JSON and 
 | lino-env | 0.1.0 | 0.1.0 | 0.1.0 |  |
 | memchr | 2.8.3 | 2.8.4 | 2.8.4 |  |
 | once_cell_polyfill | 1.70.2 | 1.70.2 | 1.70.2 |  |
-| proc-macro2 | 1.0.107 | 1.0.109 | 1.0.109 |  |
+| proc-macro2 | 1.0.107 | 1.0.112 | 1.0.112 |  |
 | quote | 1.0.47 | 1.0.47 | 1.0.47 |  |
 | regex | 1.13.1, 1.13.2 | 1.13.2 | 1.13.2 |  |
 | regex-automata | 0.4.19 | 0.4.19 | 0.4.19 |  |
