@@ -144,3 +144,52 @@ test('clean successful SARIF still requires interpreter evidence without errors'
     assert.doesNotMatch(result.stderr, /^::/m);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('only locationless internal Rust counts bypass the default warning', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'codeql-rust-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const logs = logFixture(dir);
+  const check = (report, ok) => {
+    writeFileSync(join(dir, 'rust.sarif'), JSON.stringify(sarif(report)));
+    const result = spawnSync(process.execPath, [cli.pathname, dir, logs], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, ok ? 0 : 1, result.stdout + result.stderr);
+    if (ok) assert.match(result.stdout, /Rust internal counter/);
+  };
+  const report = run();
+  const invocation = report.invocations[0];
+  for (const [kind, text] of [
+    ['type-inference', 'Non-unique certain type information'],
+    ['ast', 'Missing toString'], ['data-flow', 'Node should have one toString'],
+  ]) {
+    const id = `rust/diagnostics/${kind}-consistency-counts`;
+    const descriptor = kind === 'type-inference' ? { id } : { id, index: kind === 'ast' ? 1 : 6, toolComponent: { index: 1 } };
+    const item = { descriptor, message: { text } };
+    for (const extra of [{}, { level: 'warning' }, { level: 'error' }, { locations: [{}] },
+      { message: { text: 'Extraction failed' } }]) {
+      invocation.toolExecutionNotifications = [{ ...item, ...extra }];
+      check(report, !Object.keys(extra).length);
+    }
+    invocation.toolExecutionNotifications = [];
+    invocation.toolConfigurationNotifications = [item];
+    check(report, false);
+    delete invocation.toolConfigurationNotifications;
+    check({ ...report, results: [{ ruleId: id, message: { text } }] }, false);
+  }
+  const metric = (text, value) => ({ ruleId: 'rust/summary/summary-statistics', message: { text }, value });
+  const errors = metric('Files extracted - with errors', 0);
+  report.properties = { metricResults: [metric('Files extracted - without errors', 184), errors] };
+  const id = 'rust/diagnostics/cfg-consistency-counts';
+  const pack = { name: 'codeql/rust-queries', notifications: [{ id, properties: { kind: 'diagnostic' } }] };
+  report.tool.extensions = [pack];
+  const item = { descriptor: { id, index: 0, toolComponent: { index: 0 } }, message: { text: 'Internal count' } };
+  invocation.toolExecutionNotifications = [item];
+  check(report, true);
+  errors.value = 1;
+  check(report, false);
+  errors.value = 0;
+  pack.name = 'other';
+  check(report, false);
+  pack.name = 'codeql/rust-queries';
+  item.descriptor.index = 1;
+  check(report, false);
+});

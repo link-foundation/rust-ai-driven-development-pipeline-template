@@ -63,11 +63,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           UNACQUIRED_JOBS_VERBOSE: ${{ vars.UNACQUIRED_JOBS_VERBOSE || '0' }}
         run: >-
           python3 scripts/unacquired-jobs.py rerun
-          --repository "$REPOSITORY" --run-id "$RUN_ID" --attempt "$ATTEMPT"
+          --repository "$REPOSITORY" --run-id "$RUN_ID" --attempt "$ATTEMPT" --head-sha "$HEAD_SHA"
 
   # Terminal status gate (issue #156), so a rerun job killed by timeout-minutes
   # is a visible failure. This workflow is not in its own trigger list, so a red

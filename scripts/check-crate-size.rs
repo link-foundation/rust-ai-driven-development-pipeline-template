@@ -10,7 +10,7 @@
 //! - Single-language: Cargo.toml in repository root
 //! - Multi-language: Cargo.toml in rust/ subfolder
 //!
-//! Usage: rust-script scripts/check-crate-size.rs [--rust-root <path>]
+//! Usage: rust-script scripts/check-crate-size.rs [--rust-root <path>] [--verify]
 //!
 //! Outputs (written to `GITHUB_OUTPUT`):
 //!   - `crate_size_bytes`: size of the generated `.crate` archive in bytes
@@ -178,6 +178,18 @@ fn run_package(cmd: &mut Command) -> std::io::Result<bool> {
     Ok(output.status.success())
 }
 
+fn package_command(name: &str, verify: bool) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.arg("package");
+    if verify {
+        cmd.arg("--locked");
+    } else {
+        cmd.args(["--allow-dirty", "--no-verify"]);
+    }
+    cmd.arg("-p").arg(name);
+    cmd
+}
+
 #[cfg(not(test))]
 fn main() -> std::io::Result<()> {
     let rust_root = match rust_paths::get_rust_root(None, true) {
@@ -211,16 +223,11 @@ fn main() -> std::io::Result<()> {
         format_mib(MAX_CRATE_BYTES)
     );
 
-    // Generate the archive. `--no-verify` skips the recompile (the lint/test/build
-    // jobs already verify the package) while still writing the `.crate` archive,
-    // which is all this size guard needs.
+    // The pre-version build checks the archive itself. Later size-only
+    // checks can run with modified release metadata before publication.
+    let verify = std::env::args().any(|arg| arg == "--verify");
     let target_directory = cargo_target_directory(Command::new("cargo").current_dir(&rust_root))?;
-    let mut cmd = Command::new("cargo");
-    cmd.arg("package")
-        .arg("--allow-dirty")
-        .arg("--no-verify")
-        .arg("-p")
-        .arg(&name);
+    let mut cmd = package_command(&name, verify);
     cmd.current_dir(&rust_root);
 
     let package_succeeded = match run_cargo_package_with_retries(
@@ -302,6 +309,15 @@ fn main() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_version_package_is_locked_and_verified() {
+        let cmd = package_command("demo", true);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["package", "--locked", "-p", "demo"]
+        );
+    }
 
     #[test]
     fn only_checkout_tests_are_expected_omissions() {

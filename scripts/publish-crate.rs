@@ -24,6 +24,7 @@
 //!                          script exits 0 and the same version is retried on the
 //!                          next push to 'main' once the throttle window clears
 //!       'skipped'        - publish skipped (e.g. template default package name)
+//!       'verification_failed' - Cargo could not compile the packaged crate
 //!       'failed'         - publish failed for an unrecognised reason
 //!
 //! ```cargo
@@ -32,7 +33,7 @@
 //! ```
 
 use std::env;
-use std::process::{exit, Command};
+use std::process::{Command, exit};
 
 #[path = "rust-paths.rs"]
 mod rust_paths;
@@ -70,6 +71,7 @@ enum FailureKind {
     AlreadyExists,
     AuthFailed,
     RateLimited,
+    VerificationFailed,
     Unknown,
 }
 
@@ -79,6 +81,7 @@ impl FailureKind {
             FailureKind::AlreadyExists => "already_exists",
             FailureKind::AuthFailed => "auth_failed",
             FailureKind::RateLimited => "rate_limited",
+            FailureKind::VerificationFailed => "verification_failed",
             FailureKind::Unknown => "failed",
         }
     }
@@ -103,7 +106,9 @@ impl FailureKind {
 /// 429 body never contains the auth-token markers, while the rate-limit markers
 /// are unambiguous.
 fn classify_failure(combined: &str) -> FailureKind {
-    if combined.contains("already uploaded") || combined.contains("already exists") {
+    if combined.contains("failed to verify package") {
+        FailureKind::VerificationFailed
+    } else if combined.contains("already uploaded") || combined.contains("already exists") {
         FailureKind::AlreadyExists
     } else if combined.contains("429 Too Many Requests")
         || combined.contains("Too Many Requests")
@@ -173,7 +178,9 @@ fn main() -> std::io::Result<()> {
     println!("=== Attempting to publish to crates.io ===");
 
     if token.is_none() {
-        println!("::warning::Neither CARGO_REGISTRY_TOKEN nor CARGO_TOKEN is set, attempting publish without explicit token");
+        println!(
+            "::warning::Neither CARGO_REGISTRY_TOKEN nor CARGO_TOKEN is set, attempting publish without explicit token"
+        );
         println!();
         println!("To fix this, ensure one of the following secrets is configured:");
         println!("  - CARGO_REGISTRY_TOKEN (Cargo's native env var, preferred)");
@@ -217,8 +224,12 @@ fn main() -> std::io::Result<()> {
                 eprintln!("=== VERSION ALREADY PUBLISHED ===");
                 eprintln!();
                 eprintln!("Version {} already exists on crates.io.", version);
-                eprintln!("The release pipeline must always publish a version greater than what is already published.");
-                eprintln!("This indicates a bug in version bumping: the pipeline should have computed a new, unpublished version.");
+                eprintln!(
+                    "The release pipeline must always publish a version greater than what is already published."
+                );
+                eprintln!(
+                    "This indicates a bug in version bumping: the pipeline should have computed a new, unpublished version."
+                );
                 eprintln!();
             }
             FailureKind::RateLimited => {
@@ -242,7 +253,9 @@ fn main() -> std::io::Result<()> {
                 );
                 eprintln!("push to 'main' once the throttle window has cleared.");
                 eprintln!();
-                eprintln!("See: https://doc.rust-lang.org/cargo/reference/publishing.html#publishing-a-new-version-of-an-existing-crate");
+                eprintln!(
+                    "See: https://doc.rust-lang.org/cargo/reference/publishing.html#publishing-a-new-version-of-an-existing-crate"
+                );
                 eprintln!();
             }
             FailureKind::AuthFailed => {
@@ -268,6 +281,11 @@ fn main() -> std::io::Result<()> {
                 eprintln!();
                 eprintln!("See: https://doc.rust-lang.org/cargo/reference/publishing.html");
                 eprintln!();
+            }
+            FailureKind::VerificationFailed => {
+                eprintln!(
+                    "Package verification failed. Check the archived files and compiler diagnostics:\n{combined}"
+                );
             }
             FailureKind::Unknown => {
                 eprintln!("Failed to publish for unknown reason");
@@ -326,6 +344,16 @@ You have published too many versions of this crate in the last 24 hours
         let body = "error: failed to publish: please provide a non-empty token";
         assert_eq!(classify_failure(body), FailureKind::AuthFailed);
         assert_eq!(FailureKind::AuthFailed.output_value(), "auth_failed");
+    }
+
+    #[test]
+    fn verification_errors_take_priority_over_text_in_compiler_output() {
+        let kind = classify_failure(
+            "error: couldn't read authentication.js\nerror: failed to verify package tarball",
+        );
+        assert_eq!(kind, FailureKind::VerificationFailed);
+        assert_eq!(kind.output_value(), "verification_failed");
+        assert!(!kind.is_deferred());
     }
 
     #[test]

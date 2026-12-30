@@ -34,10 +34,12 @@ def retryable_command(args):
     return None
 
 
-def run_gh(*args, trace=lambda message: None):
+def run_gh(*args, trace=lambda message: None, before_retry=None):
     command = [os.environ.get('GH_BIN', 'gh'), *args]
     operation = retryable_command(args)
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        if attempt > 1 and before_retry is not None:
+            before_retry()
         trace(f'gh {" ".join(args[:2])}: attempt {attempt}')
         try:
             result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=15)

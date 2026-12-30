@@ -93,7 +93,7 @@ class ReleaseRegressions(unittest.TestCase):
                 original = original.replace(origin, address + ("api/" if "/api/" in origin else ""))
             (sources / name).write_text(original)
         cls.binaries["wait-for-crate"] = build_script(sources / "wait-for-crate.rs")
-        for script in ("get-version", "check-file-size", "create-github-release"):
+        for script in ("publish-crate", "get-version", "check-file-size", "create-github-release"):
             cls.binaries[script] = build_script(ROOT / "scripts" / f"{script}.rs")
 
     def setUp(self):
@@ -231,11 +231,35 @@ class ReleaseRegressions(unittest.TestCase):
         self.assertEqual(self.payload()["tag_name"], "v1.2.3")
         self.assertTrue(self.payload()["body"].endswith("Short notes.\n"))
 
+    def test_missing_asset_breaks_archive_and_publish_reports_compiler_error(self):
+        with self.manifest.open('a') as manifest:
+            manifest.write('description="Fixture"\nlicense="Unlicense"\nrepository="https://example.com"\nedition="2024"\ninclude=["src/*.rs"]\n')
+        (self.work / 'src').mkdir()
+        (self.work / 'src/lib.rs').write_text('pub const DATA: &str = include_str!("asset.js");\n')
+        (self.work / 'src/asset.js').write_text('fixture')
+        env = {**self.env, 'CARGO_NET_OFFLINE': 'true'}
+        env.pop('CARGO_TARGET_DIR', None)
+        subprocess.run(['cargo', 'build'], cwd=self.work, env=env, check=True, timeout=60)
+        package = subprocess.run(['cargo', 'package', '--locked'], cwd=self.work, env=env,
+                                 capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(package.returncode, 0)
+        self.assertIn("asset.js", package.stderr)
+        # Replay Cargo's actual verification failure without contacting a registry.
+        (self.work / 'diagnostic').write_text(package.stderr)
+        cargo = self.work / 'cargo'
+        cargo.write_text('#!/bin/sh\ncat diagnostic >&2\nexit 1\n')
+        cargo.chmod(0o755)
+        result = self.run_cli("publish-crate")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Package verification failed", result.stderr)
+        self.assertIn("asset.js", result.stderr)
+        self.assertEqual(self.output.read_text(), "publish_result=verification_failed\n")
+
     def test_waiter_requires_complete_registry_response_for_requested_version(self):
         missing = (404, b"")
         drop = (0, b"")
-        index_match = b'{"name":"fixture","vers":"1.2.3"}'
-        version_match = b'{"version":{"crate":"fixture","num":"1.2.3"}}'
+        index_match = b'{"name":"fixture","vers":"1.2.3","yanked":false}'
+        version_match = b'{"version":{"crate":"fixture","num":"1.2.3","yanked":false}}'
         cases = [
             ("missing API metadata", missing, (200, b"{}"), "unknown"),
             ("empty API response", missing, (200, b""), "unknown"),
@@ -252,10 +276,14 @@ class ReleaseRegressions(unittest.TestCase):
             ("index valid prefix", (200, index_match + b"\n{}"), missing, "unknown"),
             ("incomplete index body", (-200, index_match), missing, "unknown"),
             ("wrong index crate", (200, index_match.replace(b"fixture", b"other")), missing, "unknown"),
+            ("yanked index", (200, index_match.replace(b"false", b"true")), None, "yanked"),
+            ("yanked fallback", missing, (200, version_match.replace(b"false", b"true")), "yanked"),
+            ("invalid yank", missing, (200, version_match.replace(b"false", b"null")), "unknown"),
+            ("missing yank", missing, (200, b'{"version":{"num":"1.2.3"}}'), "unknown"),
             ("exact index match", (200, index_match), None, "available"),
             ("different index version", (200, index_match.replace(b"1.2.3", b"1.1.0")), missing, "absent"),
             ("exact API fallback", missing, (200, version_match), "available"),
-            ("exact API without crate field", missing, (200, b'{"version":{"num":"1.2.3"}}'), "available"),
+            ("exact API without crate field", missing, (200, b'{"version":{"num":"1.2.3","yanked":false}}'), "available"),
             ("exact API after transport error", drop, (200, version_match), "available"),
             ("both absent", missing, missing, "absent"),
             ("404 with transient status", missing, (500, b""), "absent"),
@@ -276,7 +304,8 @@ class ReleaseRegressions(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertFalse(self.output.exists())
-                    message = "could not determine" if expected == "unknown" else "was not visible"
+                    message = {"unknown": "could not determine", "absent": "was not visible",
+                               "yanked": "is yanked"}[expected]
                     self.assertIn(message, result.stderr)
 
 

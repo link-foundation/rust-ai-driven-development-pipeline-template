@@ -33,12 +33,20 @@ FAKE_GH = textwrap.dedent('''\
         log.write(json.dumps(sys.argv[1:]) + '\\n')
     args = sys.argv[1:]
     if args[:2] == ['run', 'rerun']:
+        if state.get('ambiguous'):
+            state['current'] = {'run_attempt': 2}
+            json.dump(state, open(os.environ['FAKE_GH_STATE'], 'w'))
+            sys.stderr.write('HTTP 502')
+            sys.exit(1)
         sys.exit(state.get('rerun_exit', 0))
     path = next(a for a in args[1:] if a.startswith('repos/'))
     if state.get('api_fails'):
         sys.stderr.write('HTTP 403: Resource not accessible by integration\\n'); sys.exit(1)
+    run = {'id': %d, 'workflow_id': 7, 'head_branch': 'main', 'event': 'push',
+           'head_sha': 'a' * 40, 'status': 'completed', 'conclusion': 'failure',
+           'run_attempt': 1, **state.get('current', {})}
     if '/attempts/' in path:
-        out = state.get('job_pages', [{'jobs': state['jobs']}])
+        out = state.get('job_pages', [{'jobs': state['jobs'], 'total_count': len(state['jobs'])}])
     elif path.startswith('repos/owner/repo/check-runs/'):
         annotations = state['annotations'].get(path.split('/')[4], [])
         page_size = 100 if '?per_page=100' in path else 30
@@ -52,9 +60,9 @@ FAKE_GH = textwrap.dedent('''\
         else:
             out = [pages[0]] if '--slurp' in args else pages[0]
     elif '/actions/workflows/' in path:
-        out = {'workflow_runs': [{'id': state.get('newest_run', %d)}]}
+        out = {'workflow_runs': [{**run, 'id': state.get('newest_run', %d)}]}
     else:
-        out = {'id': %d, 'workflow_id': 7, 'head_branch': 'main', 'event': 'push'}
+        out = run
     print(json.dumps(out))
     ''' % (RUN_ID, RUN_ID))
 
@@ -134,7 +142,7 @@ class UnacquiredJobs(unittest.TestCase):
 
     def unacquired_jobs(self, command, attempt=1, *extra):
         return subprocess.run([sys.executable, str(SCRIPT), command, '--repository', REPO,
-                               '--run-id', str(RUN_ID), '--attempt', str(attempt), *extra],
+                               '--run-id', str(RUN_ID), '--attempt', str(attempt), '--head-sha', 'a' * 40, *extra],
                               capture_output=True, text=True, env=self.env(), timeout=30)
 
     # --- rerun ---------------------------------------------------------------
@@ -149,18 +157,59 @@ class UnacquiredJobs(unittest.TestCase):
 
     def test_mixed_failures_block_the_write_unless_the_gate_explains_it(self):
         gate = job(9, 'Pipeline Status', 'failure', steps=3, runner='ubuntu')
+        gate['steps'] = [{'name': 'Checkout', 'conclusion': 'success'},
+                         {'name': 'Check aggregate pipeline status', 'conclusion': 'failure'}]
+        mixed = {**gate, 'steps': [*gate['steps'], {'name': 'Cleanup', 'conclusion': 'failure'}]}
         diagnostic = {'title': 'Hosted runner not acquired',
                       'message': 'Build macos-arm64. GitHub could not provide a runner'}
         for other, evidence, count in [(REAL_FAILURE, [], 0), (SUPERSEDED_QUEUED, [], 0),
-                                       (gate, [], 0), (gate, [diagnostic], 1)]:
+                                       (mixed, [diagnostic], 0), (gate, [], 0), (gate, [diagnostic], 1)]:
             self.log.write_text('')
             self.serve([UNACQUIRED, other], {'1': [{'message': NOT_ACQUIRED}], '9': evidence})
             result = self.unacquired_jobs('rerun')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(len(self.reruns()), count, result.stdout)
 
+    def test_transport_retry_rechecks_the_attempt(self):
+        self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED}]}, ambiguous=True)
+        result = self.unacquired_jobs('rerun')
+        self.assertIn('Run changed', result.stderr)
+        self.assertEqual(len(self.reruns()), 1)
+
+    def test_stale_attempt_conflicting_id_and_incomplete_jobs_block_writes(self):
+        for current in [{'run_attempt': 2}, {'status': 'in_progress'}, {'conclusion': 'success'},
+                        {'head_sha': 'b' * 40}]:
+            self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED}]}, current=current)
+            self.assertEqual(self.unacquired_jobs('rerun').returncode, 0)
+        self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED},
+                                         {'message': 'Other failure', 'annotation_level': 'failure'}]})
+        self.assertEqual(self.unacquired_jobs('rerun').returncode, 0)
+        for runner, message in [(42, NOT_ACQUIRED), (0, NOT_ACQUIRED + ' extra')]:
+            self.serve([{**UNACQUIRED, 'runner_id': runner}], {'1': [{'message': message}]})
+            self.assertEqual(self.unacquired_jobs('rerun').returncode, 0)
+        for page in [{'jobs': [UNACQUIRED]}, {'jobs': [UNACQUIRED], 'total_count': 2},
+                     {'jobs': [UNACQUIRED] * 2, 'total_count': 2}]:
+            self.serve([], {'1': [{'message': NOT_ACQUIRED}]}, job_pages=[page])
+            self.assertNotEqual(self.unacquired_jobs('rerun').returncode, 0)
+        self.assertEqual(self.reruns(), [])
+
+    def test_assigned_timeout_diagnosed_separately_and_never_replayed(self):
+        assigned = dict(job(7, 'Test (macos-26, Rust 1.101.0)', 'cancelled', runner='GitHub Actions 42'),
+                        runner_id=42, runner_group_name='GitHub Actions')
+        timeout = {'annotation_level': 'failure',
+                   'message': 'The job has exceeded the maximum execution time of 30m0s'}
+        for fields, evidence, diagnosed in [({}, [timeout], True), ({}, [], False),
+                                            ({'steps': [{'name': 'Run tests'}]}, [timeout], False),
+                                            ({'runner_group_name': 'private'}, [timeout], False)]:
+            self.serve([UNACQUIRED, {**assigned, **fields}], {'1': [{'message': NOT_ACQUIRED}], '7': evidence})
+            for command in ['list', 'rerun']:
+                result = self.unacquired_jobs(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual('Assigned hosted runner timeout' in result.stderr, diagnosed)
+        self.assertEqual(self.reruns(), [])
+
     def test_missing_pages_are_not_empty_results(self):
-        for key, invalid, empty in [('job_pages', [[], [{}], [{'jobs': [1]}]], [{'jobs': []}]),
+        for key, invalid, empty in [('job_pages', [[], [{}], [{'jobs': [1]}]], [{'jobs': [], 'total_count': 0}]),
                                     ('annotation_pages', [[], [{}], [[1]]], [[]])]:
             for pages in [*invalid, empty]:
                 self.serve([UNACQUIRED], {}, **{key: pages})
@@ -173,7 +222,7 @@ class UnacquiredJobs(unittest.TestCase):
                 self.assertEqual(self.reruns(), [])
 
     def test_second_attempt_is_still_rerun(self):
-        self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED}]})
+        self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED}]}, current={'run_attempt': 2})
         p = self.unacquired_jobs('rerun', 2)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(len(self.reruns()), 1)
@@ -189,7 +238,7 @@ class UnacquiredJobs(unittest.TestCase):
                 self.assertEqual(len(self.reruns()), 1, p.stdout)
 
     def test_third_attempt_gives_up_loudly_with_the_manual_command(self):
-        self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED}]})
+        self.serve([UNACQUIRED], {'1': [{'message': NOT_ACQUIRED}]}, current={'run_attempt': 3})
         p = self.unacquired_jobs('rerun', 3)
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn('::error title=Hosted runner not acquired::Build macos-arm64 found no hosted '

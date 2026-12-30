@@ -240,7 +240,11 @@ fn cargo_cache_paths_match_and_exclude_compiler_outputs() {
     for (name, scope, saves) in [
         ("fresh-merge", "lint-deps", false),
         ("lint", "lint-deps", true),
-        ("test", "test-deps-${{ matrix.toolchain }}", true),
+        (
+            "test",
+            "test-deps-${{ runner.arch }}-${{ matrix.toolchain }}",
+            true,
+        ),
         ("script-tests", "script-tests", true),
         ("coverage", "coverage-deps", true),
         ("build", "build-deps", true),
