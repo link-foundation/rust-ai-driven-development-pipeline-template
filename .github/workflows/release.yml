@@ -579,7 +579,11 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     name: Test (${{ matrix.os }}, Rust ${{ matrix.toolchain }})
-    runs-on: ${{ matrix.os }}
+    # Only portable tests move pools on bounded GitHub Actions retries.
+    runs-on: >-
+      ${{ matrix.os == 'macos-26' && github.triggering_actor == 'github-actions[bot]' &&
+          (github.run_attempt == '2' && 'macos-26-intel' ||
+           github.run_attempt == '3' && 'macos-15-intel') || matrix.os }}
     # Backstop only. The budgeted steps below own the real deadline; see
     # scripts/run-with-budget-warning.sh for why that distinction matters.
     timeout-minutes: 30
@@ -640,9 +644,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-test-deps-${{ matrix.toolchain }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-test-deps-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-test-deps-${{ matrix.toolchain }}-
+            ${{ runner.os }}-cargo-test-deps-${{ runner.arch }}-${{ matrix.toolchain }}-
 
       # cargo test includes doc tests with the same feature set.
       - name: Run tests
@@ -806,7 +810,14 @@ jobs:
           bash scripts/run-with-budget-warning.sh "$COVERAGE_BUDGET_SECONDS" "Code coverage"
           cargo llvm-cov --all-features --lcov --output-path lcov.info
 
+      - name: Prepare isolated Codecov signer trust
+        id: codecov-trust
+        if: env.CODECOV_TOKEN != ''
+        run: bash scripts/prepare-codecov-trust.sh
+
       - name: Upload coverage to Codecov
+        env:
+          GNUPGHOME: ${{ steps.codecov-trust.outputs.home }}
         if: env.CODECOV_TOKEN != ''
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
@@ -872,8 +883,9 @@ jobs:
       - name: Check package
         run: cargo package --list --allow-dirty
 
-      - name: Check crate package size
-        run: rust-script scripts/check-crate-size.rs
+      # Compile and measure the same archive with cargo package --locked.
+      - name: Check crate package size and verify compilation
+        run: rust-script scripts/check-crate-size.rs --verify
 
       - name: Save cache after successful main push
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-1.outputs.cache-hit != 'true'

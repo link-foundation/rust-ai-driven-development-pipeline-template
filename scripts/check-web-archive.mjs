@@ -84,22 +84,9 @@ export const extractErrorsSection = extractFailureSections;
  *   unresolvable root-relative links, ...)
  */
 export function extractBrokenLinks(content) {
-  const section = extractFailureSections(content);
   const urls = [];
   const others = [];
-
-  // One bullet per broken link; the status marker is always present, so it
-  // anchors the match. Any link shape then qualifies, including the non-HTTP
-  // failures (a missing local file, an unresolvable root-relative link) that
-  // the Wayback Machine cannot answer.
-  const entryPattern =
-    /^\s*(?:\*|-)\s+\[(?:4\d\d|5\d\d|ERROR|TIMEOUT|UNKNOWN)\]\s+<?([^\s>|)]+)>?/gim;
-  let match;
-  while ((match = entryPattern.exec(section)) !== null) {
-    const link = match[1].trim().replace(/[.,;!?]+$/, '');
-    if (!link) {
-      continue;
-    }
+  for (const { url: link } of lycheeEntries(content)) {
     if (/^https?:\/\//i.test(link)) {
       if (!urls.includes(link)) {
         urls.push(link);
@@ -202,10 +189,21 @@ export async function checkWaybackMachine(url, {
   return { ...absent, error: `${failure} (after ${attempts} attempts)` };
 }
 
+// Angle brackets delimit the whole target, including any final punctuation.
+export function lycheeEntries(content) {
+  const pattern = /^[ \t]*[*-][ \t]+\[(4\d\d|5\d\d|ERROR|TIMEOUT|UNKNOWN)\][ \t]+(?:<([^>\r\n]+)>|([^\s<>|]+))(?=[ \t|]|\r?$)(?:[ \t]+\(at [^)\r\n]*\))?[ \t]*\|?([^\r\n]*)/gim;
+  const entries = [];
+  for (const [, marker, angle, bare, detail] of extractFailureSections(content).matchAll(pattern)) {
+    const url = angle ?? bare.replace(/[.,;!?]+$/, '');
+    if (url.trim()) entries.push({ marker, url, detail: detail.trim() });
+  }
+  return entries;
+}
+
 /** Validate before either archive or recovery code emits a successful verdict. */
 export function validateLycheeReport(content, exitCode = process.env.LYCHEE_EXIT_CODE) {
   const section = extractFailureSections(content);
-  const entries = [...section.matchAll(/^\s*(?:\*|-)\s+\[(?:4\d\d|5\d\d|ERROR|TIMEOUT|UNKNOWN)\]\s+<?[^\s>|)]+>?/gim)];
+  const entries = lycheeEntries(content);
   const bullets = [...section.matchAll(/^\s*(?:\*|-)\s+\[/gm)];
   const counts = [...content.matchAll(/\|[^|\n]*(?:Errors|Timeouts)\s*\|\s*(\d+)\s*\|/g)];
   const reported = counts.length ? counts.reduce((sum, row) => sum + Number(row[1]), 0) : undefined;

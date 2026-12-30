@@ -66,6 +66,8 @@ const USER_AGENT: &str = "rust-script-wait-for-crate (+https://github.com/link-f
 enum Visibility {
     /// The version is resolvable by `cargo`.
     Published,
+    /// Reserved but unavailable to fresh resolutions.
+    Yanked,
     /// crates.io answered, and the version is not there (yet).
     NotPublishedYet,
     /// crates.io could not be consulted; this says nothing about the release.
@@ -137,15 +139,27 @@ fn api_url(crate_name: &str, version: &str) -> String {
     format!("https://crates.io/api/v1/crates/{}/{}", crate_name, version)
 }
 
+fn availability(record: &serde_json::Value) -> Result<Visibility, String> {
+    match record["yanked"].as_bool() {
+        Some(true) => Ok(Visibility::Yanked),
+        Some(false) => Ok(Visibility::Published),
+        None => Err("Missing or invalid yanked status".into()),
+    }
+}
+
 /// The sparse index returns 200 for any existing crate, so the version has to be
 /// matched inside the newline-delimited JSON body rather than inferred from the
 /// status code.
-fn index_body_has_version(body: &str, crate_name: &str, version: &str) -> Result<bool, String> {
+fn index_body_has_version(
+    body: &str,
+    crate_name: &str,
+    version: &str,
+) -> Result<Visibility, String> {
     if body.is_empty() {
         return Err("Empty sparse index response".into());
     }
 
-    let mut found = false;
+    let mut found = Visibility::NotPublishedYet;
     for (line_number, line) in body.lines().enumerate() {
         let record: serde_json::Value = serde_json::from_str(line).map_err(|error| {
             format!(
@@ -172,7 +186,12 @@ fn index_body_has_version(body: &str, crate_name: &str, version: &str) -> Result
             ));
         }
         // Validate every record, including records after an exact match.
-        found |= number == version;
+        if number == version {
+            let status = availability(&record)?;
+            if found != Visibility::Yanked {
+                found = status;
+            }
+        }
     }
     Ok(found)
 }
@@ -182,6 +201,7 @@ fn index_body_has_version(body: &str, crate_name: &str, version: &str) -> Result
 fn combine(index: Visibility, api: Visibility) -> Visibility {
     use Visibility::{InvalidResponse, NotPublishedYet, Published, Unknown};
     match (index, api) {
+        (Visibility::Yanked, _) | (_, Visibility::Yanked) => Visibility::Yanked,
         (Published, _) | (_, Published) => Published,
         (
             InvalidResponse(index_reason) | Unknown(index_reason),
@@ -223,12 +243,14 @@ fn failure_message(
 }
 
 #[cfg(not(test))]
-fn check_registry(url: &str, validate: impl FnOnce(&str) -> Result<bool, String>) -> Visibility {
+fn check_registry(
+    url: &str,
+    validate: impl FnOnce(&str) -> Result<Visibility, String>,
+) -> Visibility {
     use registry::Failure::{Permanent, Transient, UnreadableBody};
     match registry::get_body_once(url, USER_AGENT) {
         Ok(Some(body)) => match validate(&body) {
-            Ok(true) => Visibility::Published,
-            Ok(false) => Visibility::NotPublishedYet,
+            Ok(status) => status,
             Err(error) => Visibility::InvalidResponse(format!("{url}: {error}")),
         },
         Ok(None) => Visibility::NotPublishedYet,
@@ -242,11 +264,12 @@ fn crate_version_visibility(crate_name: &str, version: &str) -> Visibility {
     let index = check_registry(&index_url(crate_name), |body| {
         index_body_has_version(body, crate_name, version)
     });
-    if index == Visibility::Published {
+    if matches!(index, Visibility::Published | Visibility::Yanked) {
         return index;
     }
     let api = check_registry(&api_url(crate_name, version), |body| {
-        registry::validate_crate_version(body, crate_name, version).map(|()| true)
+        registry::validate_crate_version(body, crate_name, version)
+            .and_then(|record| availability(&record))
     });
     combine(index, api)
 }
@@ -306,6 +329,12 @@ fn main() -> std::io::Result<()> {
                 );
                 set_output("crate_available", "true")?;
                 return Ok(());
+            }
+            Visibility::Yanked => {
+                eprintln!(
+                    "Error: {crate_name}@{version} is yanked and cannot be resolved. The version remains reserved."
+                );
+                exit(1);
             }
             Visibility::NotPublishedYet => {
                 saw_definitive_answer = true;
@@ -404,9 +433,9 @@ mod tests {
     #[test]
     fn index_body_matches_the_published_version_only() {
         let body = concat!(
-            r#"{"name":"links-notation","vers":"0.15.0","deps":[]}"#,
+            r#"{"name":"links-notation","vers":"0.15.0","deps":[],"yanked":false}"#,
             "\n",
-            r#"{"name":"links-notation","vers":"0.16.0","deps":[]}"#,
+            r#"{"name":"links-notation","vers":"0.16.0","deps":[],"yanked":false}"#,
             "\n"
         );
 
@@ -418,18 +447,39 @@ mod tests {
         ] {
             assert_eq!(
                 index_body_has_version(body, "links-notation", version),
-                Ok(expected)
+                Ok(if expected {
+                    Visibility::Published
+                } else {
+                    Visibility::NotPublishedYet
+                })
             );
         }
     }
 
     #[test]
-    fn index_body_requires_complete_valid_records_and_the_requested_crate() {
-        let body = r#"{"name":"demo", "vers" : "1.2.3" }"#;
-        assert_eq!(index_body_has_version(body, "demo", "1.2.3"), Ok(true));
+    fn yanked_versions_remain_reserved() {
+        let line = r#"{"name":"demo","vers":"1.2.3","yanked":true}"#;
         assert_eq!(
-            index_body_has_version(r#"{"vers":"1.2.3"}"#, "demo", "1.2.3"),
-            Ok(true)
+            index_body_has_version(line, "demo", "1.2.3"),
+            Ok(Visibility::Yanked)
+        );
+        assert_eq!(
+            combine(Visibility::Yanked, Visibility::Published),
+            Visibility::Yanked
+        );
+        assert!(index_body_has_version(r#"{"vers":"1.2.3"}"#, "demo", "1.2.3").is_err());
+    }
+
+    #[test]
+    fn index_body_requires_complete_valid_records_and_the_requested_crate() {
+        let body = r#"{"name":"demo", "vers" : "1.2.3", "yanked":false }"#;
+        assert_eq!(
+            index_body_has_version(body, "demo", "1.2.3"),
+            Ok(Visibility::Published)
+        );
+        assert_eq!(
+            index_body_has_version(r#"{"vers":"1.2.3","yanked":false}"#, "demo", "1.2.3"),
+            Ok(Visibility::Published)
         );
         assert!(index_body_has_version(body, "other", "1.2.3").is_err());
         assert!(index_body_has_version(body, "Demo", "1.2.3").is_err());

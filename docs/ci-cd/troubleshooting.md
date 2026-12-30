@@ -412,13 +412,21 @@ queued job. No code ran, so the failure says nothing about the change.
 - `scripts/check-pipeline-status.sh` still fails the run, because nothing was
   tested, but adds a `Hosted runner not acquired` error naming those jobs.
 - `.github/workflows/rerun-infrastructure-failures.yml` watches every workflow
-  with a Pipeline Status gate. When a run fails and at least one job matches
-  all of: conclusion `cancelled`/`failure`, no steps, no runner and the "not
-  acquired" annotation, it runs `gh run rerun <run-id> --failed`, which also
-  re-evaluates the release and status gates. It reruns attempts 1 and 2 only,
-  skips runs that a newer run of the same workflow and branch has superseded,
-  and never reruns a job that ran steps. On attempt 3 it reports an error with
-  the manual command instead.
+  with a Pipeline Status gate. It checks the complete job list and requires
+  the exact hosted acquisition annotation, an empty step list and runner
+  name, and a missing or zero runner ID. Independent failures, including
+  checkout cleanup in the gate itself, block automatic recovery.
+- Before requesting `gh run rerun <run-id> --failed`, the helper checks that
+  the newest run for the branch and event still has the triggering head SHA
+  and attempt and has completed with a failure. Attempts 1 and 2 can trigger
+  recovery. Attempt 3 reports the manual command.
+- Portable tests start on `macos-26`. GitHub Actions bot retries use
+  `macos-26-intel` and then `macos-15-intel`. Inspect the job labels for the
+  requested image because the matrix name stays stable. Manual retries keep
+  the original image. Desktop binaries keep their target architecture.
+- An assigned hosted runner with a service timeout and no recorded steps
+  produces a separate error. Check the job log and attempt before retrying
+  manually. Missing steps alone cannot establish whether a command ran.
 
 The decision lives in `scripts/unacquired-jobs.py` (offline tests:
 `experiments/issue-226-regressions.py`). Set the repository variable
@@ -426,7 +434,7 @@ The decision lives in `scripts/unacquired-jobs.py` (offline tests:
 
 ```bash
 python3 scripts/unacquired-jobs.py rerun --dry-run \
-  --repository owner/repo --run-id <run-id> --attempt <attempt>
+  --repository owner/repo --run-id <run-id> --attempt <attempt> --head-sha <head-sha>
 ```
 
 ### Solution When Retries Are Exhausted

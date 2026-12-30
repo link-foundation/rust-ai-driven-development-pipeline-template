@@ -87,3 +87,29 @@ test('ShellCheck uses the pinned venv binary even when the runner has shellcheck
   assert.match(readFileSync('requirements-dev.in', 'utf8'), /^shellcheck-py==0\.12\.0\.1$/m);
   assert.match(text, /xargs -0 "\$RUNNER_TEMP\/shellcheck-venv\/bin\/shellcheck"/);
 });
+
+test('retry GET and archive use the full Lychee autolink', async () => {
+  const { checkWaybackMachine } = await import('./check-web-archive.mjs');
+  for (const suffix of ['a_(b)', 'ok', 'ok?!']) {
+    const url = `https://example.com/${suffix}`;
+    const content = report([`- [503] <${url}> | cached`], []);
+    validateLycheeReport(content, '2');
+    const result = await recheckUnanswered(parseLycheeFailures(content).map((item) => item.url), {
+      fetchImpl: async (target, options) => {
+        assert.equal(options.method, 'GET');
+        return new Response('', { status: target.endsWith(')') ? 404 : 200 });
+      },
+      accept: '200..=299', userAgent: 'regression-test', budgetSeconds: 1, initialWaitMs: 0,
+    });
+    assert.equal(allFailuresRecovered(0, 1, result), suffix !== 'a_(b)');
+    const requests = [];
+    await checkWaybackMachine(extractBrokenLinks(content).urls[0], {
+      fetchImpl: async (api) => {
+        requests.push(new URL(api).searchParams.get('url'));
+        return Response.json({ archived_snapshots: {} });
+      },
+    });
+    assert.deepEqual(requests, [url]);
+  }
+  assert.throws(() => validateLycheeReport(report(['- [503] <https://example.com/a_(b)'], []), '2'));
+});

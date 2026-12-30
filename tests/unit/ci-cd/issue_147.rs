@@ -145,7 +145,12 @@ fn hash_pinned_rust_toolchain_restates_the_toolchain_input() {
                 .find_map(|line| line.trim().strip_prefix("toolchain: "))
                 .expect("pinned action requires a toolchain input");
             assert!(
-                input == channel || (name == "release.yml" && input == "${{ matrix.toolchain }}"),
+                input == channel
+                    || (name == "release.yml" && input == "${{ matrix.toolchain }}")
+                    || (name == "dependency-audit.yml"
+                        && input == "${{ steps.rust.outputs.channel }}"
+                        && body[..index].contains("ref: ${{ github.sha }}")
+                        && body[..index].contains(r#"tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"]"#)),
                 "{name} uses toolchain {input}; rust-toolchain.toml specifies {channel}"
             );
         }

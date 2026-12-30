@@ -185,7 +185,12 @@ pub fn version_exists(crate_name: &str, version: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-pub fn validate_crate_version(body: &str, crate_name: &str, version: &str) -> Result<(), String> {
+/// Return the exact version record. A yanked version still reserves its number.
+pub fn validate_crate_version(
+    body: &str,
+    crate_name: &str,
+    version: &str,
+) -> Result<serde_json::Value, String> {
     let data: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("Invalid crates.io JSON: {e}"))?;
     let record = &data["version"];
@@ -197,7 +202,7 @@ pub fn validate_crate_version(body: &str, crate_name: &str, version: &str) -> Re
             "Invalid crates.io version response for {crate_name}@{version}"
         ));
     }
-    Ok(())
+    Ok(record.clone())
 }
 
 pub fn artifact_exists(
