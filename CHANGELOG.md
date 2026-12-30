@@ -83,6 +83,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [0.22.14] - 2026-12-30
+
+### Fixed
+- Preserve complete Lychee autolinks and distinguish internal Rust CodeQL counters from analysis warnings.
+- Reject stale or mixed runner retries, diagnose assigned timeouts and rotate portable macOS test images on automated retries.
+- Install the pinned audit toolchain explicitly and isolate Codecov signer trust.
+- Compile the locked package before versioning, surface publish verification errors and reject yanked releases.
 ## [0.22.13] - 2026-12-27
 
 ### Fixed
